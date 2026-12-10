@@ -35,23 +35,36 @@ pub(super) fn run() -> io::Result<()> {
 
 #[cfg(windows)]
 struct Clipboard {
-    sequence: std::num::NonZeroU32,
+    marker_format: u32,
+    marker: [u8; 16],
 }
 #[cfg(windows)]
 impl Clipboard {
     fn copy(value: &str) -> io::Result<Self> {
-        use clipboard_win::Setter;
+        use clipboard_win::{options::NoClear, raw};
+        let marker_format = clipboard_win::register_format("Keepy Clipboard Lease")
+            .ok_or(io::ErrorKind::PermissionDenied)?
+            .get();
+        let marker = uuid::Uuid::new_v4().into_bytes();
         let _lock = clipboard_win::Clipboard::new_attempts(20).map_err(io::Error::other)?;
-        clipboard_win::formats::Unicode
-            .write_clipboard(&value)
-            .map_err(io::Error::other)?;
+        clipboard_win::empty().map_err(io::Error::other)?;
+        // Publish the lease marker and text under the same clipboard lock.
+        // Windows can change the sequence number when adding synthesized formats.
+        raw::set_without_clear(marker_format, &marker).map_err(io::Error::other)?;
+        if let Err(error) = raw::set_string_with(value, NoClear) {
+            let _ = clipboard_win::empty();
+            return Err(io::Error::other(error));
+        }
         Ok(Self {
-            sequence: clipboard_win::seq_num().ok_or(io::ErrorKind::PermissionDenied)?,
+            marker_format,
+            marker,
         })
     }
     fn clear_owned(&mut self) {
+        let mut marker = [0; 16];
         if let Ok(_lock) = clipboard_win::Clipboard::new_attempts(20)
-            && clipboard_win::seq_num() == Some(self.sequence)
+            && clipboard_win::raw::get(self.marker_format, &mut marker)
+                .is_ok_and(|bytes| bytes == marker.len() && marker == self.marker)
         {
             let _ = clipboard_win::empty();
         }
