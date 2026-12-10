@@ -25,8 +25,32 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        // Install an exact protected ACL, including when an existing directory had explicit ACEs.
-        let script = "$ErrorActionPreference='Stop'; $sid=[System.Security.Principal.SecurityIdentifier]::new($env:KEEPY_ACL_SID); $acl=[System.Security.AccessControl.DirectorySecurity]::new(); $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false); $rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'); $acl.AddAccessRule($rule); Set-Acl -LiteralPath $env:KEEPY_ACL_PATH -AclObject $acl";
+        // Scope the update to the directory DACL and, if needed, its owner.
+        // The PowerShell provider can request broader access when applying an ACL.
+        let script = r"
+            $ErrorActionPreference = 'Stop'
+            $sidType = [System.Security.Principal.SecurityIdentifier]
+            $sid = [System.Security.Principal.SecurityIdentifier]::new($env:KEEPY_ACL_SID)
+            $access = [System.Security.AccessControl.AccessControlSections]::Access
+            $sections = $access -bor [System.Security.AccessControl.AccessControlSections]::Owner
+            $directory = [System.IO.DirectoryInfo]::new($env:KEEPY_ACL_PATH)
+            try {
+                $acl = $directory.GetAccessControl($sections)
+            } catch { exit 21 }
+            try {
+                if ($acl.GetOwner($sidType).Value -ne $sid.Value) { $acl.SetOwner($sid) }
+                $acl.SetSecurityDescriptorSddlForm(('D:P(A;OICI;FA;;;{0})' -f $sid.Value), $access)
+                $directory.SetAccessControl($acl)
+            } catch { exit 22 }
+            try {
+                $saved = $directory.GetAccessControl($sections)
+                $rules = @($saved.GetAccessRules($true, $true, $sidType))
+                if ($saved.GetOwner($sidType).Value -ne $sid.Value -or -not $saved.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+                    $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne 'Allow' -or
+                    $rules[0].FileSystemRights -ne 'FullControl' -or
+                    $rules[0].InheritanceFlags -ne 'ContainerInherit,ObjectInherit' -or $rules[0].PropagationFlags -ne 'None') { exit 23 }
+            } catch { exit 23 }
+        ";
         let status =
             std::process::Command::new(system_program("WindowsPowerShell/v1.0/powershell.exe"))
                 .args(["-NoProfile", "-NonInteractive", "-Command", script])
@@ -36,7 +60,10 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
                 .stderr(std::process::Stdio::null())
                 .status()?;
         if !status.success() {
-            return Err(io::ErrorKind::PermissionDenied.into());
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("cannot set private Windows directory permissions ({status})"),
+            ));
         }
     }
     Ok(())
@@ -56,6 +83,15 @@ pub(crate) fn user_sid() -> io::Result<String> {
     let output = std::process::Command::new(system_program("whoami.exe"))
         .args(["/user", "/fo", "csv", "/nh"])
         .output()?;
+    let sid_error = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cannot identify the current Windows user SID",
+        )
+    };
+    if !output.status.success() {
+        return Err(sid_error());
+    }
     let text = String::from_utf8(output.stdout).map_err(|_| io::ErrorKind::InvalidData)?;
     let sid = text
         .split('"')
@@ -64,10 +100,30 @@ pub(crate) fn user_sid() -> io::Result<String> {
                 && s.chars()
                     .all(|c| c.is_ascii_digit() || c == 'S' || c == '-')
         })
-        .ok_or(io::ErrorKind::PermissionDenied)?
+        .ok_or_else(sid_error)?
         .to_owned();
     let _ = SID.set(sid.clone());
     Ok(sid)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{check_private_file, private_dir, private_options};
+
+    #[test]
+    fn windows_directory_acl_persists_and_protects_new_files() {
+        let root = tempfile::tempdir().unwrap();
+        let private = root.path().join("vault storage [test]");
+        private_dir(&private).unwrap();
+        private_dir(&private).unwrap();
+        let child = private.join("sample.bok");
+        private_options()
+            .create_new(true)
+            .write(true)
+            .open(&child)
+            .unwrap();
+        check_private_file(&child).unwrap();
+    }
 }
 #[cfg(windows)]
 pub(crate) fn pipe_options(
