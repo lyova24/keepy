@@ -347,8 +347,8 @@ A native helper also enforces the timer, so process exit cannot abandon a secret
 On macOS the matching `keepy-pasteboard` executable must be beside the core/CLI;
 it is bundled and signed with Keepy. Linux/Windows use a Rust helper subprocess
 started by the CLI/core itself. It clears its own clipboard write on TTL or parent
-EOF, using the Windows sequence number, X11 selection ownership, or a unique
-Wayland MIME marker. A later clipboard write is preserved. Development: `bash scripts/build-cli-helper.sh`.
+EOF. It checks a unique lease marker on Windows and Wayland, or selection ownership
+on X11. A later clipboard write is preserved. Development: `bash scripts/build-cli-helper.sh`.
 `KEEPY_PASTEBOARD` selects a named pasteboard for isolated integration tests.
 
 ## Open a URL
