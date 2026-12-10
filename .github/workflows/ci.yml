@@ -48,6 +48,9 @@ jobs:
       - name: Human terminal acceptance
         if: matrix.arch == 'arm64'
         run: bash scripts/test-cli-human.sh
+      - name: Test CLI clipboard ownership and unavailable fallback
+        if: matrix.arch == 'arm64'
+        run: bash scripts/test-cli-clipboard.sh
       - name: Test Swift client against the bundled service
         if: matrix.arch == 'arm64'
         run: bash scripts/test-native.sh

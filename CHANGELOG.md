@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.26 - 2026-12-10
+
+- Verify clipboard cleanup and rejection of queued copies after locking or switching vaults, and verify explicit manual copying when the macOS pasteboard helper is unavailable (#72).
+
 ## 2.3.25 - 2026-12-10
 
 - Bundle `keepy-cli` in both macOS builds. Use it interactively or over a versioned agent protocol to browse and manage vaults, with independent GUI and terminal sessions.

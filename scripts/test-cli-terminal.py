@@ -9,6 +9,7 @@ import pathlib
 import pty
 import re
 import select
+import shutil
 import signal
 import socket
 import struct
@@ -75,13 +76,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=pathlib.Path)
     parser.add_argument('--render-dir', type=pathlib.Path)
+    parser.add_argument('--clipboard-unavailable', action='store_true',
+                        help='check the macOS copy fallback with the pasteboard helper absent')
     args = parser.parse_args()
     if args.render_dir:
         args.render_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='keepy-terminal-') as directory:
         board = 'keepy-pty-' + pathlib.Path(directory).name
         environment = {**os.environ, 'KEEPY_DATA_DIR': directory, 'KEEPY_PASTEBOARD': board}
-        core = subprocess.Popen([str(args.binary.resolve().with_name('keepy-core'))],
+        binary = args.binary.resolve()
+        cases = [(90, None), (48, None), (90, signal.SIGTERM)]
+        if args.clipboard_unavailable:
+            without_helper = pathlib.Path(directory) / 'without-pasteboard-helper'
+            without_helper.mkdir()
+            shutil.copy2(binary.with_name('keepy-core'), without_helper)
+            binary = pathlib.Path(shutil.copy2(binary, without_helper))
+            cases = [(48, None)]
+        core = subprocess.Popen([str(binary.with_name('keepy-core'))],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment, text=True)
         def core_request(command, **params):
             core.stdin.write(json.dumps({'id': 1, 'command': command, **params}) + '\n')
@@ -104,11 +115,11 @@ def main():
             {'label': 'Password', 'kind': 'secret', 'masked': True, 'value': 'synthetic-secret'},
             {'label': 'Connection test', 'kind': 'ssh', 'masked': False, 'value': '', 'ssh': {'user': 'synthetic', 'address': '127.0.0.1', 'port': port, 'key_id': key}}])
         try:
-            for columns, exit_signal in [(90, None), (48, None), (90, signal.SIGTERM)]:
+            for columns, exit_signal in cases:
                 master, slave = pty.openpty()
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 26, columns, 0, 0))
                 before = termios.tcgetattr(slave)
-                process = subprocess.Popen([str(args.binary.resolve()), 'tui'], stdin=slave,
+                process = subprocess.Popen([str(binary), 'tui'], stdin=slave,
                                            stdout=slave, stderr=slave, env=environment)
                 data = bytearray()
                 def until(text):
@@ -144,6 +155,20 @@ def main():
                         step(b'\x1b[B\r', b'Server')
                         step(b'\x1b[B\r', b'Username')
                         step(b'\x1b[B', b'Enter copy')
+                    if args.clipboard_unavailable:
+                        step(b'\x1b[B', b'Enter copy')
+                        step(b'\r', b'Reveal for manual copying')
+                        assert b'Clipboard unavailable' in data
+                        assert b'Copied to clipboard' not in data and b'synthetic-secret' not in data
+                        shot('clipboard-unavailable')
+                        step(b'\r', b'Password [masked]')
+                        assert b'synthetic-secret' not in data
+                        step(b'\r', b'Reveal for manual copying')
+                        step(b'\x1b[B\r', b'synthetic-secret')
+                        shot('clipboard-fallback')
+                        step(b'\x1b', b'Password [masked]')
+                        assert b'synthetic-secret' not in data
+                    elif not exit_signal:
                         shot('text-selected')
                         step(b'\r', b'Copied to clipboard')
                         reader = args.binary.resolve().with_name('keepy-test-pasteboard-read')
@@ -188,6 +213,7 @@ def main():
                         step(b'\x15Renamed folder\r', b'Renamed folder')
                         current = core_request('bootstrap')['current']
                         assert 'Renamed folder' in json.dumps(current)
+                    if not exit_signal:
                         step(b'\x1b', b'Unlock / select vault')
                         os.write(master, b'\x03')
                     process.wait(timeout=8)

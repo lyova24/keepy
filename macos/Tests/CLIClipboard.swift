@@ -9,13 +9,21 @@ final class Client {
         process.standardError = FileHandle.nullDevice; try process.run()
     }
     func send(_ request: [String:Any]) throws -> [String:Any] {
-        var data = try JSONSerialization.data(withJSONObject:request); data.append(10)
-        try input.fileHandleForWriting.write(contentsOf:data)
-        var reply = Data()
-        while let byte = try output.fileHandleForReading.read(upToCount:1), !byte.isEmpty {
-            if byte[0] == 10 { break }; reply.append(byte)
+        try sendInOrder([request])[0]
+    }
+    func sendInOrder(_ requests: [[String:Any]]) throws -> [[String:Any]] {
+        var data = Data()
+        for request in requests {
+            data.append(try JSONSerialization.data(withJSONObject:request)); data.append(10)
         }
-        return try JSONSerialization.jsonObject(with:reply) as! [String:Any]
+        try input.fileHandleForWriting.write(contentsOf:data)
+        return try requests.map { _ in
+            var reply = Data()
+            while let byte = try output.fileHandleForReading.read(upToCount:1), !byte.isEmpty {
+                if byte[0] == 10 { break }; reply.append(byte)
+            }
+            return try JSONSerialization.jsonObject(with:reply) as! [String:Any]
+        }
     }
     func close() { try? input.fileHandleForWriting.close(); process.waitUntilExit() }
 }
@@ -34,6 +42,7 @@ func core(_ command: String, _ params: [String:Any] = [:]) throws -> Any {
     return response["result"]!
 }
 let vault = try core("create_vault", ["name":"Clipboard fixture","password":"password123"]) as! [String:Any]
+let otherVault = try core("create_vault", ["name":"Another vault","password":"password123"]) as! [String:Any]
 _ = try core("update_settings",["settings":["autostart":false,"auto_lock_seconds":60,"clipboard_clear_seconds":5,"appearance":"system","liquid_glass":false]])
 let agent = try Client(binary,["session"],environment)
 let login = try agent.send(["version":1,"id":1,"command":"vault_unlock","params":["vault_id":vault["id"]!,"password":"password123"]])
@@ -57,9 +66,23 @@ precondition(board.string(forType:.string) == "synthetic-copy")
 Thread.sleep(forTimeInterval:5.5)
 precondition(board.string(forType:.string) == nil)
 _ = try query("field_copy",reference)
-_ = try query("vault_lock")
+let lockReplies = try agent.sendInOrder([
+    ["version":1,"id":6,"command":"vault_lock"],
+    ["version":1,"id":7,"command":"field_copy","params":reference,"vault_id":auth["vault_id"]!,"session":auth["session"]!]
+])
+precondition(lockReplies[0]["ok"] as? Bool == true)
+precondition((lockReplies[1]["error"] as? [String:Any])?["code"] as? String == "unauthorized_session")
 precondition(board.string(forType:.string) == nil)
 auth = try agent.send(["version":1,"id":3,"command":"vault_unlock","params":["vault_id":vault["id"]!,"password":"password123"]])["result"] as! [String:Any]
+_ = try query("field_copy",reference)
+let switchReplies = try agent.sendInOrder([
+    ["version":1,"id":8,"command":"vault_select","params":["vault_id":otherVault["id"]!]],
+    ["version":1,"id":9,"command":"field_copy","params":reference,"vault_id":auth["vault_id"]!,"session":auth["session"]!]
+])
+precondition(switchReplies[0]["ok"] as? Bool == true)
+precondition((switchReplies[1]["error"] as? [String:Any])?["code"] as? String == "unauthorized_session")
+precondition(board.string(forType:.string) == nil)
+auth = try agent.send(["version":1,"id":10,"command":"vault_unlock","params":["vault_id":vault["id"]!,"password":"password123"]])["result"] as! [String:Any]
 _ = try query("field_copy",reference)
 board.clearContents(); board.setString("another-app",forType:.string)
 _ = try query("vault_lock")
@@ -73,4 +96,4 @@ let deadline = Date().addingTimeInterval(3)
 while board.string(forType:.string) != nil && Date() < deadline { Thread.sleep(forTimeInterval:0.05) }
 precondition(board.string(forType:.string) == nil)
 gui.close()
-print("CLI clipboard passed: explicit copy, redaction, independent reads, timeout, foreign writes, lock and client exit.")
+print("CLI clipboard passed: explicit copy, redaction, independent reads, timeout, foreign writes, lock, vault switch, queued stale requests and client exit.")
