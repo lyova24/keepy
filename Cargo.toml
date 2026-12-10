@@ -1,6 +1,6 @@
 [package]
 name = "keepy"
-version = "2.3.27"
+version = "2.3.28"
 description = "Keepy encrypted credential manager with a cross-platform CLI and native macOS app"
 authors = ["Keepy contributors"]
 edition = "2024"
@@ -58,6 +58,8 @@ widestring = "1"
 clipboard-win = { version = "5", features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The default Mio input backend can spin on EOF after an SSH PTY closes.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
 x11rb = "0.13"
 arboard = { version = "3.6", default-features = false }
 wl-clipboard-rs = "0.9"

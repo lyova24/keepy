@@ -1,6 +1,13 @@
 //! Small OS boundary shared by both clients; no GUI process is required.
 use std::{fs, io, path::Path};
 
+#[cfg(target_os = "linux")]
+pub(crate) fn has_graphical_session() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
 pub(crate) fn private_options() -> fs::OpenOptions {
     #[cfg(unix)]
     let mut options = fs::OpenOptions::new();

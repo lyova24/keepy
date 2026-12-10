@@ -17,6 +17,10 @@ impl ClipboardLease {
         ))
     }
     pub fn open_url(value: &str) -> std::io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        if !crate::platform::has_graphical_session() {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
         webbrowser::open(value)
             .map_err(|_| std::io::Error::other("Default browser unavailable"))?;
         Ok(Self {

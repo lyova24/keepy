@@ -13,12 +13,30 @@ pub(super) fn execute(client: &mut Client, request: &Request) -> Result<Value, E
                 2,
             ));
         }
-        client.backend("launch_url",&json!({"entry_id":nodes::uuid(params,"entry_id")?,"field_id":nodes::uuid(params,"id")?}))?;
+        let target = json!({"entry_id":nodes::uuid(params,"entry_id")?,"field_id":nodes::uuid(params,"id")?});
+        #[cfg(target_os = "linux")]
+        if !crate::platform::has_graphical_session() {
+            return Err(Error::new(
+                "browser_unavailable",
+                "No graphical browser is available. Reveal the URL to open it yourself.",
+                5,
+            ));
+        }
+        client.backend("launch_url", &target)?;
         return Ok(json!({"opened":true}));
     }
     if request.command == "field_copy" {
         check_keys(params, &["entry_id", "id"])?;
-        client.backend("copy_to_clipboard", &json!({"entry_id":nodes::uuid(params,"entry_id")?,"field_id":nodes::uuid(params,"id")?}))?;
+        let target = json!({"entry_id":nodes::uuid(params,"entry_id")?,"field_id":nodes::uuid(params,"id")?});
+        #[cfg(target_os = "linux")]
+        if !crate::platform::has_graphical_session() {
+            return Err(Error::new(
+                "clipboard_unavailable",
+                "No graphical clipboard is available. Reveal the value for manual copying.",
+                5,
+            ));
+        }
+        client.backend("copy_to_clipboard", &target)?;
         return Ok(json!({"copied":true}));
     }
     if request.command == "ssh_finish" {

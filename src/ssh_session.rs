@@ -114,8 +114,11 @@ pub struct EphemeralAgent {
 
 impl EphemeralAgent {
     pub fn start(private_key: PrivateKey, comment: String) -> Result<Self, SshSessionError> {
-        let runtime_root = env::temp_dir();
-        Self::start_in(&runtime_root, private_key, comment, AGENT_LIFETIME)
+        #[cfg(target_os = "linux")]
+        let runtime_root = linux_agent_root()?;
+        #[cfg(not(target_os = "linux"))]
+        let runtime_root = &env::temp_dir();
+        Self::start_in(runtime_root, private_key, comment, AGENT_LIFETIME)
     }
 
     #[cfg(test)]
@@ -141,28 +144,8 @@ impl EphemeralAgent {
             .public_key()
             .to_openssh()
             .map_err(|_| SshSessionError::AgentStart)?;
-        let root = runtime_root.join("Keepy");
-        crate::platform::private_dir(&root).map_err(|_| SshSessionError::RuntimeDirectory)?;
         let session_id = Uuid::new_v4();
-        #[cfg(unix)]
-        let mut session_dir = root.join(format!("connection-{session_id}"));
-        #[cfg(windows)]
-        let session_dir = root.join(format!("connection-{session_id}"));
-        // Darwin's sockaddr_un has 104 bytes including the trailing NUL.
-        // TMPDIR can already consume most of that budget. Keep the fallback
-        // short (do not canonicalize /tmp) and private from creation onward.
-        #[cfg(unix)]
-        if session_dir
-            .join("agent.sock")
-            .as_os_str()
-            .as_encoded_bytes()
-            .len()
-            >= 104
-        {
-            session_dir = Path::new("/tmp").join(format!("keepy-{session_id}"));
-        }
-        crate::platform::private_dir(&session_dir)
-            .map_err(|_| SshSessionError::RuntimeDirectory)?;
+        let session_dir = create_session_directory(runtime_root, session_id)?;
         #[cfg(unix)]
         let socket_path = session_dir.join("agent.sock");
         #[cfg(windows)]
@@ -293,6 +276,69 @@ fn bind_agent(path: &Path) -> io::Result<WindowsAgentListener> {
     Ok(WindowsAgentListener(
         crate::platform::pipe_options(name)?.create_tokio()?,
     ))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_agent_root() -> Result<&'static Path, SshSessionError> {
+    use std::os::unix::fs::MetadataExt;
+    // Keepy already requires /tmp for its broker. A custom TMPDIR can be a
+    // non-sticky shared parent or contain characters OpenSSH expands in -o values.
+    let root = Path::new("/tmp");
+    let metadata = fs::symlink_metadata(root).map_err(|_| SshSessionError::RuntimeDirectory)?;
+    if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o1000 == 0 {
+        return Err(SshSessionError::RuntimeDirectory);
+    }
+    Ok(root)
+}
+
+fn create_session_directory(
+    runtime_root: &Path,
+    session_id: Uuid,
+) -> Result<PathBuf, SshSessionError> {
+    // Linux users can share /tmp. Claim only this session's own directory.
+    #[cfg(target_os = "linux")]
+    let session_dir = runtime_root.join(format!("keepy-{session_id}"));
+    #[cfg(not(target_os = "linux"))]
+    let session_dir = {
+        let root = runtime_root.join("Keepy");
+        crate::platform::private_dir(&root).map_err(|_| SshSessionError::RuntimeDirectory)?;
+        root.join(format!("connection-{session_id}"))
+    };
+    // Respect the smallest supported sockaddr_un, including its trailing NUL.
+    // TMPDIR can already consume most of that budget. Keep the fallback short
+    // and private from creation onward.
+    #[cfg(unix)]
+    let session_dir = if session_dir
+        .join("agent.sock")
+        .as_os_str()
+        .as_encoded_bytes()
+        .len()
+        >= 104
+    {
+        Path::new("/tmp").join(format!("keepy-{session_id}"))
+    } else {
+        session_dir
+    };
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let parent = session_dir
+            .parent()
+            .ok_or(SshSessionError::RuntimeDirectory)?;
+        let mut builder = fs::DirBuilder::new();
+        builder
+            .mode(0o700)
+            .recursive(true)
+            .create(parent)
+            .map_err(|_| SshSessionError::RuntimeDirectory)?;
+        builder
+            .recursive(false)
+            .create(&session_dir)
+            .map_err(|_| SshSessionError::RuntimeDirectory)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    crate::platform::private_dir(&session_dir).map_err(|_| SshSessionError::RuntimeDirectory)?;
+    Ok(session_dir)
 }
 
 fn cleanup_session(socket_path: &Path, identity_path: &Path, session_dir: &Path) {
@@ -693,6 +739,25 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ephemeral_agent_does_not_depend_on_a_shared_keepy_directory() {
+        let directory = tempdir().unwrap();
+        let unrelated = directory.path().join("Keepy");
+        fs::write(&unrelated, b"unrelated").unwrap();
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
+        let agent = EphemeralAgent::start_for_test(directory.path(), key).unwrap();
+        let private = agent.socket_path().parent().unwrap().to_owned();
+        assert_eq!(private.parent(), Some(directory.path()));
+        assert_eq!(
+            private.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        agent.stop();
+        assert!(!private.exists());
+        assert_eq!(fs::read(unrelated).unwrap(), b"unrelated");
+    }
 
     #[test]
     fn helper_completion_releases_agent_without_waiting_for_terminal_app_exit() {

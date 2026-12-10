@@ -27,6 +27,15 @@ jobs:
       - name: Clipboard acceptance (Linux X11)
         if: runner.os == 'Linux'
         run: xvfb-run -a cargo test --locked --test clipboard_platform -- --ignored
+      - name: Headless SSH acceptance (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if [ ! -x /usr/sbin/sshd ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends openssh-server
+          fi
+          sudo install -d -m 0755 /run/sshd
+          python3 scripts/test-cli-headless-ssh.py target/release/keepy-cli
       - name: Clipboard acceptance (Windows)
         if: runner.os == 'Windows'
         run: cargo test --locked --test clipboard_platform -- --ignored

@@ -3,7 +3,6 @@
 `keepy-cli` shares the native application's Rust model, encryption, migrations,
 application service and atomic storage. It uses the same vault files. Supports
 macOS 14+ (Apple Silicon/Intel), Linux and Windows; no cloud account is needed.
-Remote/headless Linux over SSH is tracked separately in #82.
 
 On Linux/Windows build with `cargo build --release --bin keepy-cli` and place the
 resulting executable in a directory on PATH. The CLI can spawn its own broker
@@ -14,6 +13,26 @@ On macOS build using `bash scripts/build-macos.sh`. The signed executable is inc
 `Keepy.app/Contents/MacOS/keepy-cli`. Add that directory to PATH, or create a
 symlink in your own bin directory. For development use `cargo run --bin keepy-cli`.
 `keepy-cli --help`, `--version` and `capabilities` do not open storage.
+
+## Use Keepy on a headless Linux host
+
+Install `keepy-cli` on the remote Linux host. Run `ssh -t user@host keepy-cli`
+for the keyboard interface. Press Enter to unlock after entering the masked
+password. Opening a stored SSH connection runs OpenSSH in that same terminal,
+where you can check the host key and answer its prompts.
+
+An agent can use `ssh -T user@host keepy-cli session` with private stdin/stdout.
+Approve its scoped request in a separate terminal with
+`ssh -t user@host keepy-cli approve`. Both connections use the remote host's
+existing vault and per-user broker. Keep the approval terminal open for the
+duration of a live request, or issue a [reusable grant](#pre-issued-reusable-agent-access) with an
+explicit expiry. Send credentials and private keys only through protected input
+and output channels.
+
+Without an X11 or Wayland display, Copy offers **Reveal for manual copying**.
+Opening a URL explains that a graphical browser is unavailable. Use `v` on the
+URL field to reveal it explicitly. An agent sees redacted errors for these
+actions and can use `field_value` if its session is authorized for the field.
 
 ## Ownership and authentication
 

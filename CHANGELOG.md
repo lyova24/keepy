@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.28 - 2026-12-11
+
+- Support headless Linux over SSH, including CLI approval, nested SSH prompts, and safe clipboard and browser fallbacks (#82).
+- End terminal approval sessions on SSH disconnect and isolate ephemeral SSH agents in per-session directories on multi-user Linux hosts.
+
 ## 2.3.27 - 2026-12-10
 
 - Pass the private agent pipe in the form Windows OpenSSH accepts, and preserve spaces in the public identity file path (#84).
