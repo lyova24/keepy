@@ -16,15 +16,25 @@ struct WorkspaceView: View {
     @EnvironmentObject var store: AppStore
     @ViewState private var showingTagFilters = false
     @StateObject private var tagNavigation = TagFilterNavigation()
+    let restart: () -> Void
     var body: some View {
         VStack(spacing: 0) {
             if !store.ready {
                 ProgressView("Opening vault service…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !store.serviceAvailable {
                 ContentUnavailableView {
-                    Label("Reopen Keepy", systemImage: "arrow.clockwise")
-                } description: { Text("Quit and reopen the application. If another copy is running, close it first.") }
-                actions: { Button("Quit") { NSApp.terminate(nil) } }
+                    Label("Vault service unavailable", systemImage: "arrow.clockwise")
+                } description: {
+                    Text(store.error ?? "Restart Keepy to reconnect to the vault service.")
+                } actions: {
+                    HStack {
+                        Button("Quit") { NSApp.terminate(nil) }
+                        Button("Restart Keepy", action: restart)
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                    }
+                    .fixedSize()
+                }
             } else if store.vault == nil {
                 AuthenticationView(creating: store.vaults.isEmpty)
             } else {
@@ -126,7 +136,7 @@ struct WorkspaceView: View {
         .task(id: store.touchIDVaultID) { await store.refreshTouchID() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await store.refreshTouchID() } }
         .sheet(isPresented: Binding(get: { store.sshPrompt != nil }, set: { if !$0 { store.sshPrompt = nil } })) { SSHPassphraseView().environmentObject(store) }
-        .alert(AppLogo.name, isPresented: Binding(get: { store.error != nil && store.editor == nil && store.sshPrompt == nil && !store.showingKeys && !store.settingsPresented }, set: { if !$0 { store.error = nil } })) {
+        .alert(AppLogo.name, isPresented: Binding(get: { store.serviceAvailable && store.error != nil && store.editor == nil && store.sshPrompt == nil && !store.showingKeys && !store.settingsPresented }, set: { if !$0 && store.serviceAvailable { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }
         .confirmationDialog("Delete \(store.deleteTarget?.name ?? "item")?", isPresented: Binding(get: { store.deleteTarget != nil }, set: { if !$0 { store.deleteTarget = nil } }), titleVisibility: .visible) {

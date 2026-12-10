@@ -400,17 +400,23 @@ fn execute_mutation(state: &Arc<AppState>, command: Command) -> Result<Value, St
 }
 
 pub fn serve(input: impl BufRead, output: impl Write, state: &Arc<AppState>) -> io::Result<()> {
-    serve_responses(input, output, |command| execute(state, command))
+    serve_responses(input, output, |command| execute(state, command), None)
 }
 
 pub fn serve_failure(input: impl BufRead, output: impl Write, message: &str) -> io::Result<()> {
-    serve_responses(input, output, |_| Err(message.to_owned()))
+    serve_responses(
+        input,
+        output,
+        |_| Err(message.to_owned()),
+        Some("service_unavailable"),
+    )
 }
 
 fn serve_responses(
     mut input: impl BufRead,
     mut output: impl Write,
     mut execute_command: impl FnMut(Command) -> Result<Value, String>,
+    error_code: Option<&str>,
 ) -> io::Result<()> {
     loop {
         let mut bytes = Zeroizing::new(Vec::new());
@@ -435,7 +441,13 @@ fn serve_responses(
         let response = SensitiveResponse(match serde_json::from_slice::<Request>(&bytes) {
             Ok(request) => match execute_command(request.command) {
                 Ok(value) => json!({"id": request.id, "result": value}),
-                Err(error) => json!({"id": request.id, "error": error}),
+                Err(error) => {
+                    let mut response = json!({"id": request.id, "error": error});
+                    if let Some(code) = error_code {
+                        response["error_code"] = json!(code);
+                    }
+                    response
+                }
             },
             Err(_) => json!({"id": 0, "error": "invalid request"}),
         });
@@ -485,6 +497,7 @@ mod tests {
         for (index, response) in responses.iter().enumerate() {
             assert_eq!(response["id"], index + 1);
             assert_eq!(response["error"], message);
+            assert_eq!(response["error_code"], "service_unavailable");
             assert!(response.get("result").is_none());
         }
     }

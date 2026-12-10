@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.11 - 2026-12-10
+
+- Add Restart Keepy to the vault service error screen.
+- Keep command errors from triggering the vault service error screen.
+
 ## 2.2.10 - 2026-10-17
 
 - Use compact entry/field labels in menu bar credential groups by default; add

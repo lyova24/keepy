@@ -2,6 +2,7 @@ import Foundation
 
 struct CoreError: LocalizedError {
     var message: String
+    var serviceUnavailable = false
     var errorDescription: String? { message }
 }
 
@@ -24,35 +25,39 @@ final class CoreClient: @unchecked Sendable {
         process.terminationHandler = { _ in
             DispatchQueue.main.async { NotificationCenter.default.post(name: .coreStopped, object: nil) }
         }
-        do { try process.run() } catch { startupError = CoreError(message: "The vault service could not start. Reinstall the application.") }
+        do { try process.run() }
+        catch { startupError = CoreError(message: "The vault service could not start.", serviceUnavailable: true) }
     }
     func request(_ command: String, _ arguments: [String: Any] = [:]) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 do {
                     if let startupError { throw startupError }
-                    guard process.isRunning else { throw CoreError(message: "The vault service stopped. Reopen the application.") }
+                    guard process.isRunning else { throw CoreError(message: "The vault service stopped.", serviceUnavailable: true) }
                     sequence += 1
                     var request = arguments; request["id"] = sequence; request["command"] = command
                     var encoded = try JSONSerialization.data(withJSONObject: request)
                     encoded.append(10)
                     defer { encoded.resetBytes(in: 0..<encoded.count) }
-                    try input.fileHandleForWriting.write(contentsOf: encoded)
+                    do { try input.fileHandleForWriting.write(contentsOf: encoded) }
+                    catch { throw CoreError(message: "The vault service disconnected.", serviceUnavailable: true) }
                     while !buffer.contains(10) {
                         let data = output.fileHandleForReading.availableData
                         guard !data.isEmpty else {
-                            throw CoreError(message: "The vault service disconnected. Close any other copy of Keepy, then reopen the application.")
+                            throw CoreError(message: "The vault service disconnected.", serviceUnavailable: true)
                         }
                         buffer.append(data)
-                        guard buffer.count <= 72 * 1024 * 1024 else { throw CoreError(message: "Vault response is too large.") }
+                        guard buffer.count <= 72 * 1024 * 1024 else { throw CoreError(message: "Vault response is too large.", serviceUnavailable: true) }
                     }
                     let end = buffer.firstIndex(of: 10)!
                     var line = Data(buffer[..<end]); buffer.removeSubrange(...end)
                     defer { line.resetBytes(in: 0..<line.count) }
-                    guard let response = try JSONSerialization.jsonObject(with: line) as? [String: Any], response["id"] as? Int == sequence else {
-                        throw CoreError(message: "Invalid vault service response.")
+                    guard let response = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], response["id"] as? Int == sequence else {
+                        throw CoreError(message: "Invalid vault service response.", serviceUnavailable: true)
                     }
-                    if let error = response["error"] as? String { throw CoreError(message: error) }
+                    if let error = response["error"] as? String {
+                        throw CoreError(message: error, serviceUnavailable: response["error_code"] as? String == "service_unavailable")
+                    }
                     let result = response["result"] ?? NSNull()
                     continuation.resume(returning: try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed]))
                 } catch { continuation.resume(throwing: error) }

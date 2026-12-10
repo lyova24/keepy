@@ -147,8 +147,20 @@ struct EditorRoute: Identifiable {
         }
     }
     func fail(_ failure: Error) {
-        if (failure as? CoreError)?.message.contains("service") == true { epoch += 1; clearSession(); serviceAvailable = false }
+        guard serviceAvailable else { return }
+        if (failure as? CoreError)?.serviceUnavailable == true {
+            serviceStopped(failure.localizedDescription)
+            return
+        }
         error = failure.localizedDescription; ready = true
+    }
+    func serviceStopped(_ message: String = "The vault service stopped.") {
+        guard serviceAvailable else { return }
+        epoch += 1
+        clearSession()
+        error = message
+        serviceAvailable = false
+        ready = true
     }
     func authenticate(name: String? = nil, password: String) async -> Bool {
         guard !busy, serviceAvailable else { return false }
@@ -356,7 +368,13 @@ struct EditorRoute: Identifiable {
             settings = preferences; return true
         } catch { fail(error); return false }
     }
-    func shutdown() async { epoch += 1; clearSession(); await pendingLock?.value; _ = try? await core.request("lock_vault"); await core.stop() }
+    func shutdown() async {
+        epoch += 1
+        clearSession()
+        await pendingLock?.value
+        if serviceAvailable { _ = try? await core.request("lock_vault") }
+        await core.stop()
+    }
 
     var touchIDVaultID: String { vault?.id ?? selectedVaultId }
     var touchIDHelp: String { touchIDUnavailableReason ?? "Manage Touch ID unlocking for this vault on this Mac." }

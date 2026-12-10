@@ -10,7 +10,7 @@ import CoreServices
     @StateObject private var tray = TrayMenuController()
     var body: some Scene {
         Window(AppLogo.name, id: "main") {
-            WorkspaceView().environmentObject(store).preferredColorScheme(store.colorScheme)
+            WorkspaceView(restart: delegate.restart).environmentObject(store).preferredColorScheme(store.colorScheme)
                 .modifier(WindowSurface(enabled: store.settings.liquidGlass))
                 .background(TrayMenuBridge(controller: tray, store: store, shortcuts: shortcuts))
                 .background(SettingsAccessBridge(store: store))
@@ -49,10 +49,12 @@ import CoreServices
     private var timer: Timer?
     private var launchedAtLogin = false
     private var tray: TrayMenuController?
+    private var restartRequested = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         let event = NSAppleEventManager.shared().currentAppleEvent
         launchedAtLogin = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem || event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil || ProcessInfo.processInfo.arguments.contains("--hidden")
         if launchedAtLogin { NSApp.hide(nil) }
+        else if ProcessInfo.processInfo.arguments.contains("--restarted") { NSApp.activate() }
     }
     func applicationWillFinishLaunching(_ notification: Notification) {
         guard ProcessInfo.processInfo.environment["KEEPY_DATA_DIR"] == nil,
@@ -81,7 +83,7 @@ import CoreServices
         }
         observers.append(DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak store] _ in Task { @MainActor in store?.lock() } })
         observers.append(NotificationCenter.default.addObserver(forName: .coreStopped, object: nil, queue: .main) { [weak store] _ in
-            Task { @MainActor in store?.clearSession(); store?.serviceAvailable = false; store?.error = "The vault service stopped. Reopen the application." }
+            Task { @MainActor in store?.serviceStopped() }
         })
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel, .mouseMoved]) { [weak store] event in
             Task { @MainActor in store?.touch() }; return event
@@ -90,7 +92,13 @@ import CoreServices
         Task { await store.refresh() }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func restart() {
+        restartRequested = true
+        NSApp.terminate(nil)
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let shouldRestart = restartRequested
+        restartRequested = false
         if store?.touchIDInProgress == true { store?.lock() }
         if (store?.busy == true || store?.settingsSaving == true) && store?.touchIDInProgress != true {
             let alert = NSAlert()
@@ -101,16 +109,41 @@ import CoreServices
         }
         if let store, store.hasPendingEdits && !store.touchIDInProgress {
             let alert = NSAlert()
-            alert.messageText = "Discard unsaved changes and quit?"
-            alert.informativeText = "An editor or unsaved Settings is open. Choose Keep Editing to save your changes before quitting or restarting for an update."
+            alert.messageText = shouldRestart ? "Discard unsaved changes and restart?" : "Discard unsaved changes and quit?"
+            alert.informativeText = "An editor or unsaved Settings is open. Choose Keep Editing to save your changes first."
             alert.addButton(withTitle: "Keep Editing")
-            alert.addButton(withTitle: "Discard and Quit")
+            alert.addButton(withTitle: shouldRestart ? "Discard and Restart" : "Discard and Quit")
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
+        if shouldRestart {
+            do { try scheduleRestart() }
+            catch {
+                store?.error = "Keepy could not restart. Quit and reopen the application."
+                return .terminateCancel
+            }
         }
         timer?.invalidate()
         tray?.stop()
         Task { await store?.shutdown(); sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
+    }
+    private func scheduleRestart() throws {
+        guard let executable = Bundle.main.executableURL,
+              FileManager.default.isExecutableFile(atPath: executable.path) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+
+        // Wait for this instance to exit before Keepy's single-instance check runs again.
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = ["-c", """
+            while /bin/kill -0 "$1" 2>/dev/null; do /bin/sleep 0.1; done
+            exec "$2" --restarted
+            """, "keepy-restart", String(ProcessInfo.processInfo.processIdentifier), executable.path]
+        launcher.standardInput = FileHandle.nullDevice
+        launcher.standardOutput = FileHandle.nullDevice
+        launcher.standardError = FileHandle.nullDevice
+        try launcher.run()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { sender.windows.first(where: { $0.identifier?.rawValue == "main" })?.makeKeyAndOrderFront(nil) }

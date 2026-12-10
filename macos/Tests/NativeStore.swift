@@ -86,6 +86,11 @@ import AppKit
         let originalUnlocked = await store.authenticate(password: "synthetic-test-password")
         precondition(originalUnlocked && store.vault!.id == vaultId && !store.isFiltering, "Switching vaults clears temporary search and tag filters")
         precondition(Set(store.vault!.node(entryId)!.tags) == Set(originalTags))
+        store.fail(CoreError(message: "SSH key is still used by: Build service"))
+        precondition(store.serviceAvailable && store.vault?.id == vaultId, "A command error must keep the active vault available")
+        store.fail(CoreError(message: "The vault service disconnected.", serviceUnavailable: true))
+        precondition(store.ready && !store.serviceAvailable && store.vault == nil,
+                     "A service failure must lock the work area and expose the restart page")
         await store.shutdown()
         print("Native store passed: tag editing, filter cleanup, clipboard ownership, lock cleanup, and late-response protection.")
     }
