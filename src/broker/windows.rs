@@ -6,7 +6,6 @@ use crate::{
     storage::{AppStorage, StorageError},
 };
 use serde_json::{Value, json};
-use sha1::{Digest, Sha1};
 use std::{
     fs::{self},
     io::{self, BufRead, BufReader, Read, Write},
@@ -38,9 +37,9 @@ use interprocess::{
 use std::path::PathBuf;
 fn endpoint(storage: &AppStorage) -> io::Result<String> {
     let root = fs::canonicalize(storage.root())?;
-    let hash =
-        Sha1::digest(format!("{}:{}", crate::platform::user_sid()?, root.display()).as_bytes());
-    Ok(format!("keepy-broker-{hash:x}"))
+    let scope = format!("{}:{}", crate::platform::user_sid()?, root.display());
+    let id = super::endpoint_id(scope.as_bytes());
+    Ok(format!("keepy-broker-{id}"))
 }
 
 pub(crate) struct Remote {

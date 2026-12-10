@@ -1055,7 +1055,8 @@ fn valid_external_url(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use ssh_key::{Algorithm, LineEnding, PrivateKey, rand_core::OsRng};
+    use getrandom::{SysRng, rand_core::UnwrapErr};
+    use ssh_key::{Algorithm, LineEnding, PrivateKey};
     use tempfile::tempdir;
 
     use super::*;
@@ -1216,9 +1217,9 @@ mod tests {
 
     #[test]
     fn encrypted_ssh_keys_require_the_correct_in_memory_passphrase() {
-        let encrypted = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
+        let encrypted = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
             .unwrap()
-            .encrypt(&mut OsRng, b"correct horse")
+            .encrypt(&mut SysRng, b"correct horse")
             .unwrap()
             .to_openssh(LineEnding::LF)
             .unwrap();
@@ -1292,7 +1293,7 @@ mod tests {
         state
             .create_vault("Work", b"a sufficiently long password")
             .unwrap();
-        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
         let agent = EphemeralAgent::start_for_test(&directory.path().join("runtime"), key).unwrap();
         let socket = agent.socket_path().to_owned();
         state.active_ssh.lock().unwrap().insert(

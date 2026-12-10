@@ -10,13 +10,12 @@ use std::{
     time::Duration,
 };
 
-use rand::thread_rng;
 use rsa::{
     pkcs1v15::SigningKey,
     sha2::{Sha256, Sha512},
 };
 use sha1::Sha1;
-use signature::{RandomizedSigner, SignatureEncoding, Signer};
+use signature::{SignatureEncoding, Signer};
 use ssh_agent_lib::{
     agent::{Session, listen},
     error::AgentError,
@@ -83,42 +82,25 @@ fn sign_rsa(
     key: &ssh_key::private::RsaKeypair,
     request: &SignRequest,
 ) -> Result<Signature, AgentError> {
-    let private_key = rsa::RsaPrivateKey::from_components(
-        rsa::BigUint::try_from(&key.public.n).map_err(AgentError::other)?,
-        rsa::BigUint::try_from(&key.public.e).map_err(AgentError::other)?,
-        rsa::BigUint::try_from(&key.private.d).map_err(AgentError::other)?,
-        vec![
-            rsa::BigUint::try_from(&key.private.p).map_err(AgentError::other)?,
-            rsa::BigUint::try_from(&key.private.q).map_err(AgentError::other)?,
-        ],
-    )
-    .map_err(AgentError::other)?;
-    let mut rng = thread_rng();
-    let (algorithm, bytes) = if request.flags & SSH_AGENT_RSA_SHA2_512 != 0 {
+    let private_key = rsa::PrivateKey::try_from(key).map_err(AgentError::other)?;
+    // RSA's getrandom feature blinds signing with the operating system CSPRNG.
+    let (algorithm, signature) = if request.flags & SSH_AGENT_RSA_SHA2_512 != 0 {
         (
             "rsa-sha2-512",
-            SigningKey::<Sha512>::new(private_key)
-                .sign_with_rng(&mut rng, &request.data)
-                .to_bytes()
-                .to_vec(),
+            SigningKey::<Sha512>::new(private_key).try_sign(&request.data),
         )
     } else if request.flags & SSH_AGENT_RSA_SHA2_256 != 0 {
         (
             "rsa-sha2-256",
-            SigningKey::<Sha256>::new(private_key)
-                .sign_with_rng(&mut rng, &request.data)
-                .to_bytes()
-                .to_vec(),
+            SigningKey::<Sha256>::new(private_key).try_sign(&request.data),
         )
     } else {
         (
             "ssh-rsa",
-            SigningKey::<Sha1>::new(private_key)
-                .sign_with_rng(&mut rng, &request.data)
-                .to_bytes()
-                .to_vec(),
+            SigningKey::<Sha1>::new(private_key).try_sign(&request.data),
         )
     };
+    let bytes = signature.map_err(AgentError::other)?.to_bytes().to_vec();
     Signature::new(Algorithm::new(algorithm).map_err(AgentError::other)?, bytes)
         .map_err(AgentError::other)
 }
@@ -612,7 +594,10 @@ pub fn monitor_terminal(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use ssh_key::{Algorithm, private::PrivateKey, rand_core::OsRng};
+    use getrandom::SysRng;
+    use rsa::pkcs1v15::VerifyingKey;
+    use signature::Verifier;
+    use ssh_key::{Algorithm, EcdsaCurve, private::PrivateKey, rand_core::UnwrapErr};
     use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
@@ -621,7 +606,7 @@ mod tests {
     #[test]
     fn helper_completion_releases_agent_without_waiting_for_terminal_app_exit() {
         let directory = tempdir().unwrap();
-        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
         let agent = EphemeralAgent::start_for_test(directory.path(), key).unwrap();
         let socket = agent.socket_path().to_owned();
         let proxy = Command::new("/bin/sleep").arg("60").spawn().unwrap();
@@ -676,38 +661,97 @@ mod tests {
 
     #[test]
     fn single_key_agent_exposes_only_its_key_and_signs_requests() {
-        let mut private_key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
-        private_key.set_comment("/home/example/.ssh/id_ed25519");
-        let public_key = private_key.public_key().clone();
-        let mut agent = SingleKeyAgent {
-            private_key: Arc::new(private_key),
-            public_key: public_key.clone(),
-            comment: "selected".to_owned(),
-        };
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-
         runtime.block_on(async {
-            let identities = agent.request_identities().await.unwrap();
-            assert_eq!(identities.len(), 1);
-            assert_eq!(identities[0].comment, "selected");
-            let signature = agent
-                .sign(SignRequest {
-                    credential: public_key.key_data().clone().into(),
-                    data: b"ssh authentication request".to_vec(),
-                    flags: 0,
-                })
-                .await
-                .unwrap();
-            assert_eq!(signature.algorithm(), Algorithm::Ed25519);
-            assert_ne!(signature.as_bytes().len(), 0);
+            let other = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
+            for algorithm in [
+                Algorithm::Ed25519,
+                Algorithm::Ecdsa {
+                    curve: EcdsaCurve::NistP256,
+                },
+            ] {
+                let mut private_key =
+                    PrivateKey::random(&mut UnwrapErr(SysRng), algorithm.clone()).unwrap();
+                private_key.set_comment("/home/example/.ssh/id_selected");
+                let public_key = private_key.public_key().clone();
+                let mut agent = SingleKeyAgent {
+                    private_key: Arc::new(private_key),
+                    public_key: public_key.clone(),
+                    comment: "selected".to_owned(),
+                };
+                let identities = agent.request_identities().await.unwrap();
+                assert_eq!(identities.len(), 1);
+                assert_eq!(identities[0].comment, "selected");
+                let data = b"ssh authentication request";
+                let signature = agent
+                    .sign(SignRequest {
+                        credential: public_key.key_data().clone().into(),
+                        data: data.to_vec(),
+                        flags: 0,
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(signature.algorithm(), algorithm);
+                Verifier::verify(&public_key, data, &signature).unwrap();
+                assert!(matches!(
+                    agent
+                        .sign(SignRequest {
+                            credential: other.public_key().key_data().clone().into(),
+                            data: data.to_vec(),
+                            flags: 0,
+                        })
+                        .await,
+                    Err(AgentError::Failure)
+                ));
+            }
         });
+    }
+
+    #[test]
+    fn rsa_agent_signatures_match_requested_hash_flags() {
+        let key = ssh_key::private::RsaKeypair::random(&mut UnwrapErr(SysRng), 2048).unwrap();
+        let public = rsa::PublicKey::try_from(key.public()).unwrap();
+        let mut request = SignRequest {
+            credential: PrivateKey::from(key.clone())
+                .public_key()
+                .key_data()
+                .clone()
+                .into(),
+            data: b"ssh authentication request".to_vec(),
+            flags: 0,
+        };
+
+        for (flags, name) in [
+            (0, "ssh-rsa"),
+            (SSH_AGENT_RSA_SHA2_256, "rsa-sha2-256"),
+            (SSH_AGENT_RSA_SHA2_512, "rsa-sha2-512"),
+            (
+                SSH_AGENT_RSA_SHA2_256 | SSH_AGENT_RSA_SHA2_512,
+                "rsa-sha2-512",
+            ),
+        ] {
+            request.flags = flags;
+            let signature = sign_rsa(&key, &request).unwrap();
+            assert_eq!(signature.algorithm(), Algorithm::new(name).unwrap());
+            let signature = rsa::pkcs1v15::Signature::try_from(signature.as_bytes()).unwrap();
+            match name {
+                "rsa-sha2-512" => {
+                    VerifyingKey::<Sha512>::new(public.clone()).verify(&request.data, &signature)
+                }
+                "rsa-sha2-256" => {
+                    VerifyingKey::<Sha256>::new(public.clone()).verify(&request.data, &signature)
+                }
+                _ => VerifyingKey::<Sha1>::new(public.clone()).verify(&request.data, &signature),
+            }
+            .unwrap();
+        }
     }
 
     #[test]
     fn ephemeral_agent_supports_long_runtime_paths() {
         let directory = tempdir().unwrap();
         let runtime_root = directory.path().join("a".repeat(120));
-        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
         let agent = EphemeralAgent::start_for_test(&runtime_root, key).unwrap();
         let socket = agent.socket_path().to_owned();
         let identity = agent.identity_path().to_owned();
@@ -741,7 +785,7 @@ mod tests {
     #[test]
     fn ephemeral_agent_uses_owner_only_permissions_and_cleans_up() {
         let directory = tempdir().unwrap();
-        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
         let agent = EphemeralAgent::start_in(
             directory.path(),
             key,

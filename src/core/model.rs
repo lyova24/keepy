@@ -1167,12 +1167,13 @@ fn zeroize_nodes(nodes: &mut [Node]) {
 
 #[cfg(test)]
 mod tests {
-    use ssh_key::{Algorithm, LineEnding, PrivateKey, rand_core::OsRng};
+    use getrandom::{SysRng, rand_core::UnwrapErr};
+    use ssh_key::{Algorithm, LineEnding, PrivateKey};
 
     use super::*;
 
     fn openssh_private_key() -> String {
-        PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
+        PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
             .unwrap()
             .to_openssh(LineEnding::LF)
             .unwrap()
@@ -1556,7 +1557,7 @@ mod tests {
     fn accepts_encrypted_openssh_keys_and_records_non_secret_metadata() {
         let parsed = PrivateKey::from_openssh(openssh_private_key()).unwrap();
         let encrypted = parsed
-            .encrypt(&mut OsRng, b"example passphrase")
+            .encrypt(&mut SysRng, b"example passphrase")
             .unwrap()
             .to_openssh(LineEnding::LF)
             .unwrap();

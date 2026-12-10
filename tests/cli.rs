@@ -1,3 +1,4 @@
+use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -72,7 +73,7 @@ impl Agent {
 }
 
 fn synthetic_key(gui: &mut Pipe) -> Value {
-    let private = ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519)
+    let private = ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519)
         .unwrap()
         .to_openssh(ssh_key::LineEnding::LF)
         .unwrap();
@@ -792,7 +793,7 @@ fn ssh_key_management_preserves_references_imports_without_copy_files_and_guards
         json!({"name":"Keys","password":"password123"}),
     );
     let mut agent = Agent::unlock(dir.path(), &vault["id"]);
-    let private = ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519)
+    let private = ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519)
         .unwrap()
         .to_openssh(ssh_key::LineEnding::LF)
         .unwrap();
@@ -828,7 +829,7 @@ fn ssh_key_management_preserves_references_imports_without_copy_files_and_guards
         added["result"]["fingerprint"]
     );
     let replacement =
-        ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519)
+        ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519)
             .unwrap()
             .to_openssh(ssh_key::LineEnding::LF)
             .unwrap();
@@ -871,9 +872,9 @@ fn ssh_connection_leases_require_explicit_io_and_release_only_the_clients_agent(
         "create_vault",
         json!({"name":"SSH leases","password":"password123"}),
     );
-    let key = ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519)
+    let key = ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519)
         .unwrap()
-        .encrypt(&mut rand::rngs::OsRng, b"synthetic-passphrase")
+        .encrypt(&mut SysRng, b"synthetic-passphrase")
         .unwrap()
         .to_openssh(ssh_key::LineEnding::LF)
         .unwrap();
@@ -1721,9 +1722,9 @@ fn ssh_read_fixture(core: &mut Pipe) -> SshReadFixture {
         json!({"name":"SSH export","password":"password123"}),
     )["id"]
         .clone();
-    let private = ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519)
+    let private = ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519)
         .unwrap()
-        .encrypt(&mut rand::rngs::OsRng, "synthetic-key-passphrase")
+        .encrypt(&mut SysRng, "synthetic-key-passphrase")
         .unwrap()
         .to_openssh(ssh_key::LineEnding::LF)
         .unwrap();
@@ -1734,7 +1735,7 @@ fn ssh_read_fixture(core: &mut Pipe) -> SshReadFixture {
     );
     let key = keys["ssh_keys"][0]["id"].clone();
     let other_private =
-        ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519)
+        ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519)
             .unwrap()
             .to_openssh(ssh_key::LineEnding::LF)
             .unwrap();

@@ -1,7 +1,2 @@
 [advisories]
-ignore = [
-  # The application uses RSA only for SSH signatures, not PKCS#1 v1.5
-  # decryption, so the Marvin attack path is not reachable.
-  "RUSTSEC-2023-0071",
-
-]
+ignore = []

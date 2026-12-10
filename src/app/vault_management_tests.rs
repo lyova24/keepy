@@ -84,8 +84,9 @@ fn failed_registry_write_keeps_both_names_and_original_envelope() {
 }
 
 fn populate_vault(state: &AppState) {
-    use ssh_key::{Algorithm, LineEnding, PrivateKey, rand_core::OsRng};
-    let private = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)
+    use getrandom::{SysRng, rand_core::UnwrapErr};
+    use ssh_key::{Algorithm, LineEnding, PrivateKey};
+    let private = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
         .unwrap()
         .to_openssh(LineEnding::LF)
         .unwrap();

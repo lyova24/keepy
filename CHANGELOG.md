@@ -8,6 +8,7 @@
 - Record service errors, unexpected exits, and stalls in a size-limited local diagnostic journal without storing vault contents or request arguments.
 - Make immediate vault locking on computer lock configurable. Display sleep alone no longer locks the vault ahead of the inactivity timer (#85).
 - Keep the Liquid Glass backdrop inside the supported window hierarchy to avoid AppKit warnings.
+- Update SSH signing, JSON, and URL dependencies to address RustSec advisories.
 
 ## 2.3.24 - 2026-12-10
 

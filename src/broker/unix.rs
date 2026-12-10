@@ -6,7 +6,6 @@ use crate::{
     storage::{AppStorage, StorageError},
 };
 use serde_json::{Value, json};
-use sha1::{Digest, Sha1};
 use std::{
     fs::{self},
     io::{self, BufRead, BufReader, Write},
@@ -61,8 +60,8 @@ fn endpoint(storage: &AppStorage) -> io::Result<(PathBuf, u32)> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let root = fs::canonicalize(storage.root())?;
-    let hash = Sha1::digest(root.as_os_str().as_encoded_bytes());
-    Ok((dir.join(format!("{hash:x}.sock")), uid))
+    let id = super::endpoint_id(root.as_os_str().as_encoded_bytes());
+    Ok((dir.join(format!("{id}.sock")), uid))
 }
 
 pub(crate) struct Remote {
