@@ -9,6 +9,7 @@ mod manage;
 mod moves;
 mod nodes;
 mod preferences;
+mod run;
 mod secrets;
 mod tags;
 mod terminal;
@@ -560,11 +561,21 @@ fn serve(
 }
 const HELP: &str = "keepy-cli — local Keepy terminal and agent client\n\nUsage:\n  keepy-cli [tui]           Interactive keyboard interface (TTY required)\n  keepy-cli grant           Pre-issue reusable, scoped agent access
   keepy-cli approve         Review/approve agent requests in your own terminal\n  keepy-cli session         Persistent JSON-lines session over stdin/stdout\n  keepy-cli capabilities    Protocol discovery without opening storage
-  keepy-cli read            Authenticate + read one value from a private JSON input\n  keepy-cli COMMAND         One command, JSON params read from stdin\n  keepy-cli --help | --version\n\nArrow keys navigate; Enter selects; Escape goes back; Ctrl-C exits.\nNever place passwords, credentials or private keys in arguments.\nGUI and CLI authenticate separately and can run simultaneously.\nSee docs/CLI.md for authentication, protocol and exit statuses.\n";
+  keepy-cli read            Authenticate + read one value from a private JSON input\n  keepy-cli run --config FILE -- EXECUTABLE [ARG ...]\n  keepy-cli COMMAND         One command, JSON params read from stdin\n  keepy-cli --help | --version\n\nArrow keys navigate; Enter selects; Escape goes back; Ctrl-C exits.\nNever place passwords, credentials or private keys in arguments.\nGUI and CLI authenticate separately and can run simultaneously.\nSee docs/CLI.md for authentication, protocol and exit statuses.\n";
 
 /// Entrypoint shared by the packaged and development CLI executable.
 pub fn main_entry() -> u8 {
     crate::diagnostics::install_panic_hook();
+    let mut args_os = std::env::args_os();
+    if args_os.nth(1).is_some_and(|command| command == "run") {
+        return match run::execute(args_os) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("{}: {}", error.code, error.message);
+                error.exit
+            }
+        };
+    }
     if let Some(code) = crate::clipboard::run_helper_if_requested() {
         return code;
     }

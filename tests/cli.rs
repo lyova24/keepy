@@ -5,6 +5,9 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
+#[path = "cli/run.rs"]
+mod run;
+
 struct Pipe {
     child: Child,
     input: ChildStdin,

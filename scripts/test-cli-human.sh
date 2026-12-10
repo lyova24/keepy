@@ -7,6 +7,7 @@ bash scripts/build-cli-helper.sh
   -module-cache-path "$KEEPY_SWIFT_MODULE_CACHE" macos/Tests/ReadTestPasteboard.swift \
   -o target/debug/keepy-test-pasteboard-read
 python3 scripts/test-cli-terminal.py target/debug/keepy-cli "$@"
+python3 scripts/test-cli-run.py target/debug/keepy-cli
 
 python3 scripts/test-cli-approval.py target/debug/keepy-cli "$@"
 

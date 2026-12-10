@@ -47,13 +47,18 @@ struct Terminal {
     stop: Arc<AtomicBool>,
     signals: RefCell<Vec<signal_hook::SigId>>,
     paste: RefCell<Option<Zeroizing<String>>>,
+    alternate_screen: bool,
 }
 impl Terminal {
     fn enter() -> Result<Self, Error> {
+        Self::raw(true)
+    }
+    fn raw(alternate_screen: bool) -> Result<Self, Error> {
         let guard = Self {
             stop: Arc::new(AtomicBool::new(false)),
             signals: RefCell::new(Vec::new()),
             paste: RefCell::new(None),
+            alternate_screen,
         };
         #[cfg(unix)]
         for signal in [
@@ -67,12 +72,14 @@ impl Terminal {
                 .push(signal_hook::flag::register(signal, guard.stop.clone())?);
         }
         terminal::enable_raw_mode()?;
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            cursor::Hide,
-            EnableBracketedPaste
-        )?;
+        if alternate_screen {
+            execute!(
+                io::stdout(),
+                EnterAlternateScreen,
+                cursor::Hide,
+                EnableBracketedPaste
+            )?;
+        }
         Ok(guard)
     }
     fn process(&self, program: &str, args: &[String]) -> io::Result<std::process::ExitStatus> {
@@ -139,18 +146,77 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         FRAME.with(|frame| frame.borrow_mut().bytes.zeroize());
-        let _ = execute!(
-            io::stdout(),
-            cursor::Show,
-            DisableBracketedPaste,
-            LeaveAlternateScreen
-        );
+        if self.alternate_screen {
+            let _ = execute!(
+                io::stdout(),
+                cursor::Show,
+                DisableBracketedPaste,
+                LeaveAlternateScreen
+            );
+        }
         let _ = terminal::disable_raw_mode();
         for signal in self.signals.get_mut().drain(..) {
             signal_hook::low_level::unregister(signal);
         }
     }
 }
+
+pub(super) struct RunCancellation {
+    stop: Arc<AtomicBool>,
+    signals: Vec<signal_hook::SigId>,
+}
+
+impl RunCancellation {
+    pub(super) fn check(&self) -> Result<(), Error> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(run_cancelled());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RunCancellation {
+    fn drop(&mut self) {
+        for signal in self.signals.drain(..) {
+            signal_hook::low_level::unregister(signal);
+        }
+    }
+}
+
+fn run_cancelled() -> Error {
+    Error::new("run_cancelled", "Password authorization cancelled.", 130)
+}
+
+pub(super) fn prompt_run_password() -> Result<(Zeroizing<String>, RunCancellation), Error> {
+    let terminal = Terminal::raw(false)?;
+    let mut prompt = io::stderr().lock();
+    prompt.write_all(b"Keepy master password (input hidden, Esc cancels): ")?;
+    prompt.flush()?;
+    let result = (|| {
+        let mut password = Input::new("password", "Master password", true, "");
+        let mut position = 0;
+        loop {
+            match terminal.key()? {
+                KeyCode::Enter => return Ok(password.value),
+                KeyCode::Esc | KeyCode::Char('\u{3}' | '\u{4}') => {
+                    return Err(run_cancelled());
+                }
+                key => {
+                    password.edit(key, &mut position);
+                }
+            }
+        }
+    })();
+    let _ = prompt.write_all(b"\r\n");
+    let password = result?;
+    // Restore the terminal now while retaining its signal handlers until launch.
+    let cancellation = RunCancellation {
+        stop: terminal.stop.clone(),
+        signals: terminal.signals.take(),
+    };
+    Ok((password, cancellation))
+}
+
 fn safe(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })

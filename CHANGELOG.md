@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.29 - 2026-12-11
+
+- Add `keepy-cli run` to supply explicitly mapped vault fields as environment variables to a command, with masked password input or an existing scoped grant (#53).
+- Recheck authorization and vault revision immediately before launch and preserve the child's arguments, streams and exit status.
+
 ## 2.3.28 - 2026-12-11
 
 - Support headless Linux over SSH, including CLI approval, nested SSH prompts, and safe clipboard and browser fallbacks (#82).

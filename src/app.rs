@@ -13,7 +13,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     core::{
-        BiometricCredential, FieldKind, SshConnection, UnlockedVault, VaultData, VaultEnvelope,
+        BiometricCredential, CredentialField, FieldKind, SshConnection, UnlockedVault, VaultData,
+        VaultEnvelope,
     },
     ssh_session::{EphemeralAgent, SshSessionError, TerminalLauncher, monitor_terminal},
     storage::{AppConfig, AppStorage, Settings, SettingsUpdate, StorageError, VaultRecord},
@@ -113,6 +114,8 @@ pub enum AppError {
     Import(#[from] crate::core::ImportError),
     #[error("URL fields must use http:// or https://")]
     InvalidUrl,
+    #[error("environment mappings require text, secret or URL fields without NUL characters")]
+    InvalidEnvironmentField,
     #[error("SSH field is incomplete or unavailable")]
     InvalidSshField,
     #[error("SSH key passphrase is required")]
@@ -421,6 +424,23 @@ impl AppState {
     }
 
     pub fn unlock_vault(&self, vault_id: Uuid, password: &[u8]) -> Result<VaultView, AppError> {
+        self.unlock(vault_id, password, VaultView::from_unlocked)
+    }
+
+    pub(crate) fn unlock_vault_for_run(
+        &self,
+        vault_id: Uuid,
+        password: &[u8],
+    ) -> Result<(), AppError> {
+        self.unlock(vault_id, password, |_| ())
+    }
+
+    fn unlock<T>(
+        &self,
+        vault_id: Uuid,
+        password: &[u8],
+        result: impl FnOnce(&UnlockedVault) -> T,
+    ) -> Result<T, AppError> {
         self.lock();
         self.touch();
         let record = self
@@ -437,7 +457,7 @@ impl AppState {
             return Err(AppError::VaultIdMismatch);
         }
         let vault = envelope.unlock(password)?;
-        let view = VaultView::from_unlocked(&vault);
+        let result = result(&vault);
         *self
             .session
             .lock()
@@ -446,7 +466,7 @@ impl AppState {
             .access_id
             .lock()
             .map_err(|_| AppError::StateUnavailable)? = None;
-        Ok(view)
+        Ok(result)
     }
 
     pub fn rename_vault(&self, vault_id: Uuid, name: &str) -> Result<VaultSummary, AppError> {
@@ -710,6 +730,52 @@ impl AppState {
         vault_id: Uuid,
         fields: &[(Uuid, Uuid)],
     ) -> Result<serde_json::Value, AppError> {
+        self.with_read_fields(vault_id, fields, |_, resolved| {
+            let values = fields
+                .iter()
+                .zip(resolved)
+                .map(|((entry_id, _), field)| {
+                    let mut row =
+                        serde_json::json!({"entry_id":entry_id,"id":field.id,"kind":field.kind});
+                    row["value"] = if field.kind == FieldKind::Ssh {
+                        serde_json::to_value(&field.ssh).unwrap_or_default()
+                    } else {
+                        serde_json::Value::String(field.value.clone())
+                    };
+                    row
+                })
+                .collect();
+            Ok(serde_json::Value::Array(values))
+        })
+    }
+
+    pub(crate) fn resolve_run_fields(
+        &self,
+        vault_id: Uuid,
+        fields: &[(Uuid, Uuid)],
+        check_only: bool,
+    ) -> Result<serde_json::Value, AppError> {
+        self.with_read_fields(vault_id, fields, |revision, resolved| {
+            if resolved
+                .iter()
+                .any(|field| field.kind == FieldKind::Ssh || field.value.contains('\0'))
+            {
+                return Err(AppError::InvalidEnvironmentField);
+            }
+            if check_only {
+                return Ok(serde_json::Value::Null);
+            }
+            let values: Vec<_> = resolved.into_iter().map(|field| &field.value).collect();
+            Ok(serde_json::json!({"revision":revision,"values":values}))
+        })
+    }
+
+    fn with_read_fields<T>(
+        &self,
+        vault_id: Uuid,
+        fields: &[(Uuid, Uuid)],
+        use_fields: impl FnOnce(&str, Vec<&CredentialField>) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         if fields.is_empty() || fields.len() > 128 {
             return Err(crate::core::ModelError::FieldNotFound.into());
         }
@@ -730,21 +796,7 @@ impl AppState {
                     .ok_or(crate::core::ModelError::FieldNotFound)
             })
             .collect::<Result<_, _>>()?;
-        let values = fields
-            .iter()
-            .zip(resolved)
-            .map(|((entry_id, _), field)| {
-                let mut row =
-                    serde_json::json!({"entry_id":entry_id,"id":field.id,"kind":field.kind});
-                row["value"] = if field.kind == FieldKind::Ssh {
-                    serde_json::to_value(&field.ssh).unwrap_or_default()
-                } else {
-                    serde_json::Value::String(field.value.clone())
-                };
-                row
-            })
-            .collect();
-        Ok(serde_json::Value::Array(values))
+        use_fields(current.vault.revision(), resolved)
     }
     pub fn field_value(&self, entry_id: Uuid, field_id: Uuid) -> Result<String, AppError> {
         self.session

@@ -333,6 +333,7 @@ pub(crate) fn check(state: &AppState, command: &Command) -> Result<(), String> {
             | Command::Touch
             | Command::LockVault
             | Command::UnlockVault { .. }
+            | Command::UnlockVaultForRun { .. }
             | Command::CreateVault { .. }
     ) {
         return Ok(());
@@ -340,7 +341,11 @@ pub(crate) fn check(state: &AppState, command: &Command) -> Result<(), String> {
     let Some((vault, scope)) = state.access.scope(state)? else {
         return Ok(());
     };
-    if let Command::ReadFields { vault_id, fields } = command {
+    if let Command::ReadFields { vault_id, fields }
+    | Command::ResolveRunFields {
+        vault_id, fields, ..
+    } = command
+    {
         if matches!(scope.operation.as_str(), "read" | "write")
             && *vault_id == vault
             && (scope.resources == [vault]

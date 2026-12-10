@@ -99,6 +99,74 @@ mode individual errors are returned and processing continues; process exit refle
 the last completed request. EOF without requests succeeds. A broken response pipe
 ends the session. Consumers must check each response's `ok` value.
 
+## Run a command with vault fields
+
+Use the same installed `keepy-cli` to supply environment variables to a single
+command. Create `keepy.json` in your project. Use `vault_list` for the vault UUID
+and an authenticated `tree` or `get` request for the entry and field IDs. Rename
+and move operations preserve these IDs.
+
+```json
+{
+  "vault_id": "972901c0-f6d2-48c6-a124-08c1076fb565",
+  "env": [
+    {
+      "name": "APP_TOKEN",
+      "entry_id": "e354ecc4-45f1-4264-8dd3-604f6e5f1934",
+      "field_id": "08b76571-87ab-44a7-90cf-0a7d8ee0434c"
+    }
+  ]
+}
+```
+
+```sh
+keepy-cli run --config keepy.json -- ./my-service --dev
+keepy-cli run --help
+```
+
+A run uses one vault and accepts 1–128 mappings in a JSON file up to 64 KiB.
+Names use letters, digits and underscores, beginning with a letter or
+underscore. Names must be unique, ignoring case on Windows. The mapped fields
+can be Text, Secret or URL. Keepy rejects SSH fields, values containing NUL, and
+missing entries or fields before starting the command. Keep passwords and
+credential values out of the config so the file contains only references.
+
+With a terminal on stdin and stderr, Keepy prompts for the master password
+with input hidden. Escape or Ctrl-C cancels the prompt. An interrupt during
+authorization also prevents launch. A GUI unlock keeps its own session.
+For a non-interactive run, use a private [reusable grant](#pre-issued-reusable-agent-access)
+issued for this vault with read access to every mapped field. For example,
+`grant_file` below is the original private file path returned when issuing the
+grant.
+
+```sh
+keepy-cli run --config keepy.json --grant-file "$grant_file" -- ./my-service --dev
+```
+
+The CLI starts or connects to the same owner-only local broker as the GUI or
+other CLI sessions. The broker resolves the complete mapping under one vault
+session, and the CLI checks that the authorization and vault revision still
+match immediately before launch. A locked or changed vault, expired or revoked
+grant, wrong vault, or incomplete mapping prevents launch.
+If the service cannot start, verify data-directory permissions and quit any
+older Keepy version before retrying.
+
+The executable receives its literal arguments, normal stdio and inherited
+environment with mapped names overriding inherited values. A `PATH` mapping
+requires an absolute executable path. On Windows, use an executable name
+or `.exe` path. On macOS and Linux, the target takes over the CLI process and
+receives signals and terminal I/O directly. On Windows, the CLI returns the
+native child's exit code. Keepy reports configuration errors with code 2,
+authorization errors with code 3, service errors with code 5, and a cancelled
+prompt with code 130. Launch failure returns 127 if the executable is missing
+or 126 if the OS cannot execute it. Keepy's own errors go to stderr.
+
+Keepy delivers mapped secrets only in the target environment. A child can
+inspect, retain or print its environment and pass it to other programs. A later
+vault lock leaves already delivered values with that process and its descendants.
+Run only trusted commands and keep their output secure. Environment delivery
+does not protect against software already running as your user.
+
 ## Interactive terminal
 
 Run `keepy-cli` or `keepy-cli tui` in a terminal. Up/Down selects an item;

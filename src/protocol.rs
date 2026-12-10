@@ -73,6 +73,10 @@ pub(crate) enum Command {
         vault_id: Uuid,
         password: String,
     },
+    UnlockVaultForRun {
+        vault_id: Uuid,
+        password: String,
+    },
     RenameVault {
         vault_id: Uuid,
         name: String,
@@ -191,6 +195,11 @@ pub(crate) enum Command {
         vault_id: Uuid,
         fields: Vec<(Uuid, Uuid)>,
     },
+    ResolveRunFields {
+        vault_id: Uuid,
+        fields: Vec<(Uuid, Uuid)>,
+        check_only: bool,
+    },
     RevealField {
         entry_id: Uuid,
         field_id: Uuid,
@@ -299,6 +308,7 @@ impl From<AppError> for CommandError {
             AppError::Model(_) => "validation_failed",
             AppError::Import(_) | AppError::InvalidYaml => "import_failed",
             AppError::InvalidUrl => "invalid_url",
+            AppError::InvalidEnvironmentField => "invalid_environment_field",
             AppError::InvalidSshField => "ssh_field_invalid",
             AppError::SshPassphraseRequired => "ssh_passphrase_required",
             AppError::InvalidSshPassphrase => "ssh_passphrase_invalid",
@@ -346,7 +356,9 @@ fn execute(state: &Arc<AppState>, command: Command) -> Result<Value, CommandErro
     }
     if matches!(
         command,
-        Command::ReadFields { .. } | Command::ReadSshCredential { .. }
+        Command::ReadFields { .. }
+            | Command::ResolveRunFields { .. }
+            | Command::ReadSshCredential { .. }
     ) {
         return execute_read(state, command);
     }
@@ -363,6 +375,13 @@ fn execute_read(state: &AppState, command: Command) -> Result<Value, CommandErro
             .map_err(CommandError::from),
         Command::ReadFields { vault_id, fields } => state
             .read_fields(vault_id, &fields)
+            .map_err(CommandError::from),
+        Command::ResolveRunFields {
+            vault_id,
+            fields,
+            check_only,
+        } => state
+            .resolve_run_fields(vault_id, &fields, check_only)
             .map_err(CommandError::from),
         _ => Err(CommandError::new(
             "invalid_request",
@@ -407,6 +426,7 @@ fn execute_application(state: &Arc<AppState>, command: Command) -> Result<Value,
         }
         command @ (Command::CreateVault { .. }
         | Command::UnlockVault { .. }
+        | Command::UnlockVaultForRun { .. }
         | Command::RenameVault { .. }
         | Command::ChangeMasterPassword { .. }) => return execute_vault_identity(state, command),
         Command::BiometricBinding { vault_id } => {
@@ -545,6 +565,11 @@ fn execute_vault_identity(state: &AppState, command: Command) -> Result<Value, C
         Command::UnlockVault { vault_id, password } => {
             let password = Zeroizing::new(password);
             serde_json::to_value(state.unlock_vault(vault_id, password.as_bytes())?)
+        }
+        Command::UnlockVaultForRun { vault_id, password } => {
+            let password = Zeroizing::new(password);
+            state.unlock_vault_for_run(vault_id, password.as_bytes())?;
+            Ok(Value::Null)
         }
         Command::RenameVault { vault_id, name } => {
             serde_json::to_value(state.rename_vault(vault_id, &name)?)
@@ -780,6 +805,7 @@ pub(crate) fn serve_shared(
                     Command::Bootstrap
                         | Command::LockVault
                         | Command::UnlockVault { .. }
+                        | Command::UnlockVaultForRun { .. }
                         | Command::CreateVault { .. }
                         | Command::AccessRequest { .. }
                         | Command::AccessGrantClaim { .. }
@@ -897,6 +923,7 @@ fn serve_responses(
                             | Command::AccessCancel { .. }
                             | Command::LockVault
                             | Command::UnlockVault { .. }
+                            | Command::UnlockVaultForRun { .. }
                             | Command::CreateVault { .. }
                     );
                 match execute_command(
