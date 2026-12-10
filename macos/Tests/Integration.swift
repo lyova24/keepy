@@ -3,6 +3,7 @@ import Foundation
 @main struct Integration {
     static func main() async throws {
         NativeUpdates.run()
+        try await NativeDiagnostics.run()
         try await NativeOutlineKeyboard.run()
         NativeSearchExpansion.run()
         try verifyTagFiltering()

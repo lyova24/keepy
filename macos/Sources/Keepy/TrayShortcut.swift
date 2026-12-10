@@ -141,12 +141,14 @@ struct TrayShortcut: Codable, Equatable {
     }
     private func applyCurrent() {
         let status = hotKey.replace(with: enabled && !recording ? shortcut : nil)
+        if status != noErr { AppDiagnostics.shared.record(.tray, .shortcutFailed, number: Int(status)) }
         error = status == noErr ? nil : "Could not register \(shortcut.title). It may be in use by macOS or another app. Choose another shortcut or disable it."
     }
     @discardableResult func set(enabled: Bool, shortcut: TrayShortcut) -> Bool {
         guard shortcut.isValid else { return false }
         let status = hotKey.replace(with: enabled ? shortcut : nil)
         guard status == noErr else {
+            AppDiagnostics.shared.record(.tray, .shortcutFailed, number: Int(status))
             error = "\(shortcut.title) is unavailable. Choose another shortcut. Your previous setting is unchanged."
             return false
         }

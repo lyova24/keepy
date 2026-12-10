@@ -125,7 +125,8 @@ struct EditorRoute: Identifiable {
               ProcessInfo.processInfo.environment["KEEPY_DATA_DIR"] == nil,
               Bundle.main.bundleIdentifier == "dev.keepy.desktop",
               SMAppService.mainApp.status == .notRegistered else { return }
-        try? SMAppService.mainApp.register()
+        do { try SMAppService.mainApp.register() }
+        catch { AppDiagnostics.shared.recordFailure(error) }
     }
     func touch() {
         guard serviceAvailable, Date().timeIntervalSince(lastTouch) > 1 else { return }
@@ -155,6 +156,7 @@ struct EditorRoute: Identifiable {
         }
     }
     func fail(_ failure: Error) {
+        AppDiagnostics.shared.recordFailure(failure)
         guard serviceAvailable else { return }
         if (failure as? CoreError)?.serviceUnavailable == true {
             serviceStopped(failure.localizedDescription)
@@ -407,6 +409,7 @@ struct EditorRoute: Identifiable {
                 touchIDMessage = "The vault's password protection changed. Unlock with the master password and set up Touch ID again."
             }
         } catch {
+            AppDiagnostics.shared.recordFailure(error, component: .touchID)
             guard generation == epoch, touchIDVaultID == id, !touchIDInProgress else { return }
             touchIDUnavailableReason = error.localizedDescription
             touchIDMessage = error.localizedDescription
@@ -432,7 +435,10 @@ struct EditorRoute: Identifiable {
             try biometricKeychain.remove(vaultID: id)
             touchIDEnrolled = false; touchIDMessage = "Touch ID disabled for this vault."
             touchIDUnavailableReason = biometricKeychain.unavailableReason
-        } catch { touchIDMessage = error.localizedDescription }
+        } catch {
+            AppDiagnostics.shared.recordFailure(error, component: .touchID)
+            touchIDMessage = error.localizedDescription
+        }
     }
 
     func enableTouchID(password: String) async {
@@ -462,6 +468,7 @@ struct EditorRoute: Identifiable {
             }
             touchIDEnrolled = true; touchIDUnavailableReason = nil; touchIDMessage = "Touch ID enabled for this vault."
         } catch {
+            AppDiagnostics.shared.recordFailure(error, component: .touchID)
             if saved { try? biometricKeychain.remove(vaultID: id) }
             guard generation == epoch else { return }
             touchIDMessage = error.localizedDescription
@@ -490,6 +497,7 @@ struct EditorRoute: Identifiable {
             guard generation == epoch, selectedVaultId == id, result.id == id else { return }
             vault = result; selection = nil; revealed.removeAll(); clearFilters()
         } catch {
+            AppDiagnostics.shared.recordFailure(error, component: .touchID)
             guard generation == epoch, selectedVaultId == id else { return }
             _ = try? await core.request("lock_vault")
             touchIDMessage = error.localizedDescription

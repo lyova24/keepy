@@ -49,7 +49,10 @@ enum UpdatePolicy {
             return
         }
         do { try controller.updater.start() }
-        catch { configurationError = error.localizedDescription; canCheck = false }
+        catch {
+            AppDiagnostics.shared.record(.updater, .updateFailed, number: (error as NSError).code)
+            configurationError = error.localizedDescription; canCheck = false
+        }
     }
     func check() { controller.checkForUpdates(nil) }
     func setAutomaticallyChecks(_ enabled: Bool) {
@@ -57,5 +60,12 @@ enum UpdatePolicy {
     }
     func feedURLString(for updater: SPUUpdater) -> String? {
         UpdatePolicy.feedURL(architecture: UpdatePolicy.architecture)
+    }
+    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        let error = error as NSError
+        let number = error.code
+        if error.domain == SUSparkleErrorDomain,
+           [SUError.noUpdateError, .installationCanceledError, .installationAuthorizeLaterError].contains(where: { Int($0.rawValue) == number }) { return }
+        AppDiagnostics.shared.record(.updater, .updateFailed, number: number)
     }
 }

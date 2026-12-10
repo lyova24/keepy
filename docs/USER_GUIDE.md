@@ -262,6 +262,19 @@ provides a link to the system Login Items page.
 
 *Choose System, Light, or Dark in General → Theme; Liquid Glass is a separate option on macOS 26+. This screenshot predates the Current Vault sidebar.*
 
+## Diagnostic log
+
+Choose **Keepy → Show Diagnostic Log** to find the journal. Keepy records failures
+such as service startup errors, rejected requests, unexpected process exits and
+update failures. It records when the window or a vault service request stops
+responding for about ten seconds, and records recovery when it occurs.
+
+The journal is stored on the Mac at `~/Library/Logs/Keepy/execution.jsonl`.
+It keeps the current file and one previous file, each limited to 1 MiB. Entries
+contain event codes and diagnostic metadata such as version, time and status.
+Passwords, vault data, request arguments and error messages stay out of the
+journal. macOS DiagnosticReports can provide a separate report after a crash.
+
 ## Backups
 
 Back up the entire `~/Library/Application Support/Keepy/` directory,

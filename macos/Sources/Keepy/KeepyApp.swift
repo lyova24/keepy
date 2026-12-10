@@ -21,6 +21,7 @@ import CoreServices
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updates.check() }.disabled(!updates.canCheck)
+                Button("Show Diagnostic Log") { Task { await AppDiagnostics.shared.show() } }
             }
             CommandGroup(after: .newItem) {
                 Button("New Entry") { store.addEntry() }.keyboardShortcut("n").disabled(store.vault == nil || store.busy || store.editor != nil || store.vaultSettingsHaveChanges)
@@ -47,6 +48,7 @@ import CoreServices
     private var observers: [NSObjectProtocol] = []
     private var eventMonitor: Any?
     private var timer: Timer?
+    private var watchdog: MainRunLoopWatchdog? = MainRunLoopWatchdog()
     private var launchedAtLogin = false
     private var tray: TrayMenuController?
     private var restartRequested = false
@@ -114,13 +116,19 @@ import CoreServices
         if shouldRestart {
             do { try scheduleRestart() }
             catch {
+                AppDiagnostics.shared.record(.app, .restartFailed, number: (error as NSError).code)
                 store?.error = "Keepy could not restart. Quit and reopen the application."
                 return .terminateCancel
             }
         }
         timer?.invalidate()
         tray?.stop()
-        Task { await store?.shutdown(); sender.reply(toApplicationShouldTerminate: true) }
+        Task {
+            await store?.shutdown()
+            watchdog = nil
+            await AppDiagnostics.shared.flush(waitUpTo: .milliseconds(500))
+            sender.reply(toApplicationShouldTerminate: true)
+        }
         return .terminateLater
     }
     private func scheduleRestart() throws {

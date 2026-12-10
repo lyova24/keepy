@@ -1,7 +1,7 @@
 use crate::{
-    app::AppState,
-    core::{BiometricCredential, FieldInput, TagColor, import_yaml},
-    storage::SettingsUpdate,
+    app::{AppError, AppState},
+    core::{BiometricCredential, CryptoError, FieldInput, ModelError, TagColor, import_yaml},
+    storage::{SettingsUpdate, StorageError},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -149,9 +149,66 @@ enum Command {
         settings: SettingsUpdate,
     },
 }
-fn execute(state: &Arc<AppState>, command: Command) -> Result<Value, String> {
+struct CommandError {
+    code: &'static str,
+    message: String,
+}
+
+impl From<AppError> for CommandError {
+    fn from(error: AppError) -> Self {
+        let code = match &error {
+            AppError::StateUnavailable => "state_unavailable",
+            AppError::Locked => "vault_locked",
+            AppError::VaultNotFound => "vault_not_found",
+            AppError::DuplicateVaultName => "duplicate_vault_name",
+            AppError::InvalidVaultName
+            | AppError::WeakPassword
+            | AppError::PasswordConfirmationMismatch
+            | AppError::UnchangedPassword => "invalid_vault_input",
+            AppError::VaultIdMismatch => "vault_metadata_mismatch",
+            AppError::InvalidBiometricRequest => "biometric_request_invalid",
+            AppError::Storage(StorageError::AlreadyRunning) => "storage_busy",
+            AppError::Storage(StorageError::InvalidSettings) => "storage_invalid_settings",
+            AppError::Storage(
+                StorageError::InvalidConfig(_)
+                | StorageError::UnsupportedConfig
+                | StorageError::InvalidVaultMetadata,
+            ) => "storage_invalid_config",
+            AppError::Storage(_) => "storage_error",
+            AppError::Crypto(CryptoError::InvalidPasswordOrDamagedVault) => "authentication_failed",
+            AppError::Crypto(CryptoError::InvalidBiometricCredential) => {
+                "biometric_credential_invalid"
+            }
+            AppError::Crypto(_) => "vault_crypto_error",
+            AppError::Model(ModelError::SshKeyInUse(_)) => "ssh_key_in_use",
+            AppError::Model(_) => "validation_failed",
+            AppError::Import(_) => "import_failed",
+            AppError::InvalidUrl => "invalid_url",
+            AppError::InvalidSshField => "ssh_field_invalid",
+            AppError::SshPassphraseRequired => "ssh_passphrase_required",
+            AppError::InvalidSshPassphrase => "ssh_passphrase_invalid",
+            AppError::SshSessionActive => "ssh_session_active",
+            AppError::SshSession(_) => "ssh_session_failed",
+        };
+        Self {
+            code,
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<serde_json::Error> for CommandError {
+    fn from(error: serde_json::Error) -> Self {
+        Self {
+            code: "response_encoding_failed",
+            message: error.to_string(),
+        }
+    }
+}
+
+fn execute(state: &Arc<AppState>, command: Command) -> Result<Value, CommandError> {
     let result = match command {
-        Command::Bootstrap => serde_json::to_value(state.bootstrap().map_err(|e| e.to_string())?),
+        Command::Bootstrap => serde_json::to_value(state.bootstrap()?),
         Command::Touch => {
             state.touch();
             Ok(Value::Null)
@@ -161,104 +218,70 @@ fn execute(state: &Arc<AppState>, command: Command) -> Result<Value, String> {
             Ok(Value::Null)
         }
         Command::RevealField { entry_id, field_id } | Command::CopyField { entry_id, field_id } => {
-            serde_json::to_value(
-                state
-                    .field_value(entry_id, field_id)
-                    .map_err(|e| e.to_string())?,
-            )
+            serde_json::to_value(state.field_value(entry_id, field_id)?)
         }
         command @ (Command::CreateVault { .. }
         | Command::UnlockVault { .. }
         | Command::RenameVault { .. }
         | Command::ChangeMasterPassword { .. }) => return execute_vault_identity(state, command),
-        Command::BiometricBinding { vault_id } => serde_json::to_value(
-            state
-                .biometric_binding(vault_id)
-                .map_err(|e| e.to_string())?,
-        ),
+        Command::BiometricBinding { vault_id } => {
+            serde_json::to_value(state.biometric_binding(vault_id)?)
+        }
         Command::EnrollBiometric { vault_id, password } => {
             let password = Zeroizing::new(password);
-            serde_json::to_value(
-                state
-                    .enroll_biometric(vault_id, password.as_bytes())
-                    .map_err(|e| e.to_string())?,
-            )
+            serde_json::to_value(state.enroll_biometric(vault_id, password.as_bytes())?)
         }
-        Command::BeginBiometricUnlock { vault_id } => serde_json::to_value(
-            state
-                .begin_biometric_unlock(vault_id)
-                .map_err(|e| e.to_string())?,
-        ),
+        Command::BeginBiometricUnlock { vault_id } => {
+            serde_json::to_value(state.begin_biometric_unlock(vault_id)?)
+        }
         Command::UnlockBiometric {
             vault_id,
             ticket,
             credential,
-        } => serde_json::to_value(
-            state
-                .unlock_biometric(vault_id, ticket, &credential)
-                .map_err(|e| e.to_string())?,
-        ),
-        Command::OpenUrl { entry_id, field_id } => serde_json::to_value(
-            state
-                .open_url(entry_id, field_id)
-                .map_err(|e| e.to_string())?,
-        ),
+        } => serde_json::to_value(state.unlock_biometric(vault_id, ticket, &credential)?),
+        Command::OpenUrl { entry_id, field_id } => {
+            serde_json::to_value(state.open_url(entry_id, field_id)?)
+        }
         Command::ConnectSsh {
             entry_id,
             field_id,
             passphrase,
         } => {
             let passphrase = passphrase.map(Zeroizing::new);
-            state
-                .connect_ssh(
-                    entry_id,
-                    field_id,
-                    passphrase.as_deref().map(String::as_str),
-                )
-                .map_err(|e| e.to_string())?;
+            state.connect_ssh(
+                entry_id,
+                field_id,
+                passphrase.as_deref().map(String::as_str),
+            )?;
             Ok(Value::Null)
         }
         Command::UpdateSettings { settings } => {
-            state.save_settings(settings).map_err(|e| e.to_string())?;
+            state.save_settings(settings)?;
             Ok(Value::Null)
         }
-        Command::SetTagNames { vault_id, names } => serde_json::to_value(
-            state
-                .set_tag_names(vault_id, names)
-                .map_err(|e| e.to_string())?,
-        ),
-        Command::SetTrayTags { vault_id, tags } => serde_json::to_value(
-            state
-                .set_tray_tags(vault_id, tags)
-                .map_err(|e| e.to_string())?,
-        ),
+        Command::SetTagNames { vault_id, names } => {
+            serde_json::to_value(state.set_tag_names(vault_id, names)?)
+        }
+        Command::SetTrayTags { vault_id, tags } => {
+            serde_json::to_value(state.set_tray_tags(vault_id, tags)?)
+        }
         command => return execute_mutation(state, command),
     };
-    result.map_err(|e| e.to_string())
+    result.map_err(Into::into)
 }
-fn execute_vault_identity(state: &AppState, command: Command) -> Result<Value, String> {
+fn execute_vault_identity(state: &AppState, command: Command) -> Result<Value, CommandError> {
     let result = match command {
         Command::CreateVault { name, password } => {
             let password = Zeroizing::new(password);
-            serde_json::to_value(
-                state
-                    .create_vault(&name, password.as_bytes())
-                    .map_err(|e| e.to_string())?,
-            )
+            serde_json::to_value(state.create_vault(&name, password.as_bytes())?)
         }
         Command::UnlockVault { vault_id, password } => {
             let password = Zeroizing::new(password);
-            serde_json::to_value(
-                state
-                    .unlock_vault(vault_id, password.as_bytes())
-                    .map_err(|e| e.to_string())?,
-            )
+            serde_json::to_value(state.unlock_vault(vault_id, password.as_bytes())?)
         }
-        Command::RenameVault { vault_id, name } => serde_json::to_value(
-            state
-                .rename_vault(vault_id, &name)
-                .map_err(|e| e.to_string())?,
-        ),
+        Command::RenameVault { vault_id, name } => {
+            serde_json::to_value(state.rename_vault(vault_id, &name)?)
+        }
         Command::ChangeMasterPassword {
             vault_id,
             current_password,
@@ -276,7 +299,7 @@ fn execute_vault_identity(state: &AppState, command: Command) -> Result<Value, S
         }
         _ => unreachable!("only vault identity commands are routed here"),
     };
-    result.map_err(|e| e.to_string())
+    result.map_err(Into::into)
 }
 
 fn change_password_request(
@@ -285,21 +308,19 @@ fn change_password_request(
     current_password: String,
     new_password: String,
     confirmation: String,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let current = Zeroizing::new(current_password);
     let new = Zeroizing::new(new_password);
     let confirmation = Zeroizing::new(confirmation);
-    state
-        .change_master_password(
-            vault_id,
-            current.as_bytes(),
-            new.as_bytes(),
-            confirmation.as_bytes(),
-        )
-        .map_err(|e| e.to_string())
+    state.change_master_password(
+        vault_id,
+        current.as_bytes(),
+        new.as_bytes(),
+        confirmation.as_bytes(),
+    )
 }
 
-fn execute_mutation(state: &Arc<AppState>, command: Command) -> Result<Value, String> {
+fn execute_mutation(state: &Arc<AppState>, command: Command) -> Result<Value, CommandError> {
     let view = state
         .mutate(|data| {
             match command {
@@ -395,28 +416,27 @@ fn execute_mutation(state: &Arc<AppState>, command: Command) -> Result<Value, St
             }
             Ok(())
         })
-        .map_err(|e| e.to_string())?;
-    serde_json::to_value(view).map_err(|e| e.to_string())
+        .map_err(CommandError::from)?;
+    Ok(serde_json::to_value(view)?)
 }
 
 pub fn serve(input: impl BufRead, output: impl Write, state: &Arc<AppState>) -> io::Result<()> {
-    serve_responses(input, output, |command| execute(state, command), None)
+    serve_responses(input, output, |command| execute(state, command))
 }
 
 pub fn serve_failure(input: impl BufRead, output: impl Write, message: &str) -> io::Result<()> {
-    serve_responses(
-        input,
-        output,
-        |_| Err(message.to_owned()),
-        Some("service_unavailable"),
-    )
+    serve_responses(input, output, |_| {
+        Err(CommandError {
+            code: "service_unavailable",
+            message: message.to_owned(),
+        })
+    })
 }
 
 fn serve_responses(
     mut input: impl BufRead,
     mut output: impl Write,
-    mut execute_command: impl FnMut(Command) -> Result<Value, String>,
-    error_code: Option<&str>,
+    mut execute_command: impl FnMut(Command) -> Result<Value, CommandError>,
 ) -> io::Result<()> {
     loop {
         let mut bytes = Zeroizing::new(Vec::new());
@@ -442,14 +462,10 @@ fn serve_responses(
             Ok(request) => match execute_command(request.command) {
                 Ok(value) => json!({"id": request.id, "result": value}),
                 Err(error) => {
-                    let mut response = json!({"id": request.id, "error": error});
-                    if let Some(code) = error_code {
-                        response["error_code"] = json!(code);
-                    }
-                    response
+                    json!({"id": request.id, "error": error.message, "error_code": error.code})
                 }
             },
-            Err(_) => json!({"id": 0, "error": "invalid request"}),
+            Err(_) => json!({"id": 0, "error": "invalid request", "error_code": "invalid_request"}),
         });
         let mut encoded = Zeroizing::new(serde_json::to_vec(&response.0)?);
         output.write_all(&encoded)?;
@@ -502,8 +518,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pipe_errors_provide_fixed_diagnostic_codes() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = AppStorage::new(directory.path(), directory.path()).unwrap();
+        let state = Arc::new(AppState::new(storage, AppConfig::default()));
+        let input = concat!(
+            "{\"id\":1,\"command\":\"add_group\",\"name\":\"private-sentinel\"}\n",
+            "{\"id\":2,\"command\":\"private-sentinel\"}\n",
+        );
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output, &state).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        let responses = output
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            responses[0],
+            json!({
+                "id": 1,
+                "error": "a vault must be unlocked first",
+                "error_code": "vault_locked",
+            })
+        );
+        assert_eq!(responses[1]["error_code"], "invalid_request");
+        assert!(!output.contains("private-sentinel"));
+
+        let error = CommandError::from(AppError::Model(ModelError::SshKeyInUse(
+            "private-sentinel".into(),
+        )));
+        assert_eq!(error.code, "ssh_key_in_use");
+        assert!(error.message.contains("private-sentinel"));
+    }
+
     fn run_command(state: &Arc<AppState>, command: Value) -> Result<Value, String> {
-        execute(state, serde_json::from_value(command).unwrap())
+        execute(state, serde_json::from_value(command).unwrap()).map_err(|error| error.message)
     }
 
     #[test]

@@ -12,6 +12,7 @@ ssh-keygen -q -t ed25519 -N 'synthetic-tray-passphrase' -f "$scratch/tray-key"
   -module-cache-path "$KEEPY_SWIFT_MODULE_CACHE" \
   macos/Sources/Keepy/AppLogo.swift \
   macos/Sources/Keepy/Models.swift macos/Sources/Keepy/CoreClient.swift \
+  macos/Sources/Keepy/AppDiagnostics.swift macos/Tests/NativeDiagnostics.swift \
   macos/Sources/Keepy/TouchID.swift macos/Sources/Keepy/VaultManagement.swift \
   macos/Tests/NativeTouchID.swift \
   macos/Sources/Keepy/AppStore.swift macos/Sources/Keepy/WorkspaceView.swift \

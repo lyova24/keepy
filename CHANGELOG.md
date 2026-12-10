@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.0 - 2026-12-10
+
+- Add a size-limited local diagnostic journal for application and vault service failures, stalls, and recovery.
+
 ## 2.2.12 - 2026-12-10
 
 - Make immediate vault locking on computer lock configurable and keep display sleep separate from inactivity (#85).
