@@ -157,8 +157,11 @@ impl AppStorage {
     }
 
     fn discover_in(parent: &Path) -> Result<Self, StorageError> {
-        // The app is macOS-only: registry and vaults share Application Support.
-        migrate_directories(parent)?;
+        // Windows starts with Keepy storage. Its filesystem cannot rename a directory
+        // while the prior service's instance lock is open inside it.
+        if !cfg!(windows) {
+            migrate_directories(parent)?;
+        }
         let root = parent.join("Keepy");
         Self::new(&root, &root)
     }
@@ -171,7 +174,9 @@ impl AppStorage {
         let data_dir = data_dir.into();
         let vault_dir = data_dir.join("vaults");
         create_private_dir(&config_dir)?;
-        create_private_dir(&data_dir)?;
+        if data_dir != config_dir {
+            create_private_dir(&data_dir)?;
+        }
         create_private_dir(&vault_dir)?;
         Ok(Self {
             config_file: config_dir.join("config.json"),
@@ -550,6 +555,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn migration_refuses_running_previous_service_then_succeeds_after_exit() {
         let directory = tempdir().unwrap();
         let (old, record, bytes) = legacy_fixture(directory.path());
@@ -561,10 +567,12 @@ mod tests {
         assert_eq!(old.read_vault(&record).unwrap(), bytes);
         assert!(!directory.path().join("Keepy").exists());
         drop(lock);
-        assert!(AppStorage::discover_in(directory.path()).is_ok());
+        let migrated = AppStorage::discover_in(directory.path()).unwrap();
+        assert_eq!(migrated.read_vault(&record).unwrap(), bytes);
     }
 
     #[test]
+    #[cfg(unix)]
     fn conflicting_backup_destination_prevents_any_data_move() {
         let directory = tempdir().unwrap();
         let (old, record, bytes) = legacy_fixture(directory.path());
@@ -613,6 +621,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn migration_stops_before_moving_incomplete_registered_vaults() {
         let directory = tempdir().unwrap();
         let (old, record, _) = legacy_fixture(directory.path());
@@ -626,6 +635,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn migration_resumes_when_data_was_moved_before_backups() {
         let directory = tempdir().unwrap();
         let (old, record, bytes) = legacy_fixture(directory.path());
@@ -649,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_install_uses_only_keepy_and_migration_accepts_empty_destination() {
+    fn fresh_install_uses_only_keepy() {
         let directory = tempdir().unwrap();
         let fresh = AppStorage::discover_in(directory.path()).unwrap();
         assert_eq!(
@@ -662,6 +672,14 @@ mod tests {
                 .join(crate::legacy::directory_name())
                 .exists()
         );
+        assert!(fresh.load_config().unwrap().vaults.is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn migration_accepts_empty_destination() {
+        let directory = tempdir().unwrap();
+        let fresh = AppStorage::discover_in(directory.path()).unwrap();
         fs::remove_dir(fresh.vault_dir).unwrap();
         let (_, record, bytes) = legacy_fixture(directory.path());
         assert_eq!(
@@ -671,6 +689,28 @@ mod tests {
                 .unwrap(),
             bytes
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_discovery_leaves_legacy_data_and_backups_in_place() {
+        let directory = tempdir().unwrap();
+        let parent = directory.path();
+        let (old, record, bytes) = legacy_fixture(parent);
+        let config_before = fs::read(&old.config_file).unwrap();
+        let old_backups = parent.join(format!("{}-backups", crate::legacy::directory_name()));
+        fs::create_dir(&old_backups).unwrap();
+        fs::write(old_backups.join("snapshot.bok"), &bytes).unwrap();
+        let _lock = old.lock_instance().unwrap();
+
+        let fresh = AppStorage::discover_in(parent).unwrap();
+        assert_eq!(fresh.root(), parent.join("Keepy"));
+        assert!(fresh.load_config().unwrap().vaults.is_empty());
+        assert!(fresh.vault_dir.is_dir());
+        assert_eq!(fs::read(&old.config_file).unwrap(), config_before);
+        assert_eq!(old.read_vault(&record).unwrap(), bytes);
+        assert_eq!(fs::read(old_backups.join("snapshot.bok")).unwrap(), bytes);
+        assert!(!parent.join("Keepy-backups").exists());
     }
 
     #[test]

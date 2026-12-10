@@ -118,10 +118,13 @@ all ICNS representations. Stock folder,
 entry, field and action symbols retain their functional meaning.
 
 The app, bundle identity, native target, service executable and runtime paths
-use Keepy. Discovery moves earlier Application Support data and backup folders
-with a same-parent atomic rename under a migration lock and the prior service's
-instance lock. Conflicting destinations and invalid/missing registered vault
-files stop migration before any rename; interrupted moves resume on launch.
+use Keepy. On macOS, discovery moves earlier Application Support data and backup
+folders with a same-parent atomic rename under a migration lock and the prior
+service's instance lock. Linux uses the same migration for legacy folders under
+its local data directory. Conflicting destinations and invalid/missing
+registered vault files stop migration before any rename. Interrupted moves
+resume on launch. On Windows, discovery opens or creates the `Keepy` data
+directory and leaves legacy-named directories and backups in place.
 System preferences, cache and saved-state paths move to the new bundle identity;
 if a new path already exists, the earlier copy is retained in Keepy backups.
 The immutable original authenticated format domain remains unchanged so existing

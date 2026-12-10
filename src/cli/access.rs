@@ -91,6 +91,8 @@ pub(super) fn grants(client: &mut Client, request: &Request) -> Result<Value, Er
                     .create_new(true)
                     .open(&path)?;
                 created = true;
+                #[cfg(windows)]
+                crate::platform::secure_new_private_file(&path)?;
                 let bytes = zeroize::Zeroizing::new(
                     serde_json::to_vec(&result.0).map_err(|_| Error::invalid())?,
                 );

@@ -35,6 +35,7 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
             $sections = $access -bor [System.Security.AccessControl.AccessControlSections]::Owner
             $directory = [System.IO.DirectoryInfo]::new($env:KEEPY_ACL_PATH)
             try {
+                if ($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 21 }
                 $acl = $directory.GetAccessControl($sections)
             } catch { exit 21 }
             try {
@@ -108,7 +109,7 @@ pub(crate) fn user_sid() -> io::Result<String> {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{check_private_file, private_dir, private_options};
+    use super::{check_private_file, private_dir, private_options, secure_new_private_file};
 
     #[test]
     fn windows_directory_acl_persists_and_protects_new_files() {
@@ -117,11 +118,12 @@ mod tests {
         private_dir(&private).unwrap();
         private_dir(&private).unwrap();
         let child = private.join("sample.bok");
-        private_options()
+        let _file = private_options()
             .create_new(true)
             .write(true)
             .open(&child)
             .unwrap();
+        secure_new_private_file(&child).unwrap();
         check_private_file(&child).unwrap();
     }
 }
@@ -166,20 +168,63 @@ pub(crate) fn same_user_process(pid: u32) -> io::Result<bool> {
 
 #[cfg(windows)]
 pub(crate) fn check_private_file(path: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        let script = "$ErrorActionPreference='Stop'; $acl=Get-Acl -LiteralPath $env:KEEPY_ACL_PATH; if($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $env:KEEPY_ACL_SID){exit 1}; foreach($rule in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])){if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -ne $env:KEEPY_ACL_SID){exit 1}}";
-        let status =
-            std::process::Command::new(system_program("WindowsPowerShell/v1.0/powershell.exe"))
-                .args(["-NoProfile", "-NonInteractive", "-Command", script])
-                .env("KEEPY_ACL_PATH", path)
-                .env("KEEPY_ACL_SID", user_sid()?)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()?;
-        if !status.success() {
-            return Err(io::ErrorKind::PermissionDenied.into());
+    check_windows_file_permissions(path, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn secure_new_private_file(path: &Path) -> io::Result<()> {
+    // Inheritable access rules protect the bytes. A new file's owner also
+    // depends on the token, which can default to Administrators when elevated.
+    check_windows_file_permissions(path, true)
+}
+
+#[cfg(windows)]
+fn check_windows_file_permissions(path: &Path, set_owner: bool) -> io::Result<()> {
+    let script = r"
+        $ErrorActionPreference = 'Stop'
+        $sidType = [System.Security.Principal.SecurityIdentifier]
+        $sid = [System.Security.Principal.SecurityIdentifier]::new($env:KEEPY_ACL_SID)
+        $access = [System.Security.AccessControl.AccessControlSections]::Access
+        $owner = [System.Security.AccessControl.AccessControlSections]::Owner
+        $file = [System.IO.FileInfo]::new($env:KEEPY_ACL_PATH)
+        try {
+            if ($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 31 }
+            $acl = $file.GetAccessControl($access -bor $owner)
+            $rules = $acl.GetAccessRules($true, $true, $sidType)
+        } catch { exit 31 }
+        $hasOwnerAllow = $false
+        foreach ($rule in $rules) {
+            if ($rule.AccessControlType -eq 'Allow') {
+                if ($rule.IdentityReference.Value -ne $sid.Value) { exit 32 }
+                $hasOwnerAllow = $true
+            }
         }
+        if (-not $hasOwnerAllow) { exit 32 }
+        if ($acl.GetOwner($sidType).Value -ne $sid.Value) {
+            if ($env:KEEPY_ACL_SET_OWNER -ne '1') { exit 33 }
+            try {
+                $acl.SetOwner($sid)
+                $file.SetAccessControl($acl)
+            } catch { exit 34 }
+            try {
+                if ($file.GetAccessControl($owner).GetOwner($sidType).Value -ne $sid.Value) { exit 35 }
+            } catch { exit 35 }
+        }
+    ";
+    let status =
+        std::process::Command::new(system_program("WindowsPowerShell/v1.0/powershell.exe"))
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("KEEPY_ACL_PATH", path)
+            .env("KEEPY_ACL_SID", user_sid()?)
+            .env("KEEPY_ACL_SET_OWNER", if set_owner { "1" } else { "0" })
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()?;
+    if !status.success() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("cannot verify private Windows file permissions ({status})"),
+        ));
     }
     Ok(())
 }

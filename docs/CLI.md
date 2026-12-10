@@ -8,6 +8,8 @@ Remote/headless Linux over SSH is tracked separately in #82.
 On Linux/Windows build with `cargo build --release --bin keepy-cli` and place the
 resulting executable in a directory on PATH. The CLI can spawn its own broker
 and clipboard helper; no native GUI or separate core executable is required.
+On Windows, the CLI uses `%LOCALAPPDATA%\Keepy` by default and leaves any
+legacy-named data and backup directories in place.
 On macOS build using `bash scripts/build-macos.sh`. The signed executable is included at
 `Keepy.app/Contents/MacOS/keepy-cli`. Add that directory to PATH, or create a
 symlink in your own bin directory. For development use `cargo run --bin keepy-cli`.
