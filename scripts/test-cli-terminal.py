@@ -145,8 +145,12 @@ def main():
                         step(b'?', b'Keyboard help')
                         shot('help')
                         step(b'\x1b', b'Password [masked]')
-                        step(b'\x1b[B\r', b'SSH exited with an error')
-                        assert b'ssh: connect to host 127.0.0.1' in data, data.decode('utf-8', 'replace')
+                        # Wait for the selected SSH row to redraw before handing input to OpenSSH.
+                        step(b'\x1b[B', b'Enter connect SSH')
+                        assert any(line.startswith('>') and line.endswith('Connection test')
+                                   for line in screen(data, width=columns))
+                        step(b'\r', b'ssh: connect to host 127.0.0.1')
+                        until(b'SSH exited with an error')
                         assert not termios.tcgetattr(slave)[3] & termios.ECHO, 'TUI did not resume after SSH'
                         shot('ssh-returned')
                         # Create and rename through the actual navigation and forms.
