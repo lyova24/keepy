@@ -39,11 +39,15 @@ private struct SurfaceProbe: View {
         settings.glass = true
         try await waitFor { !window.isOpaque && bridge.material?.isHidden == false }
         precondition(window.backgroundColor.alphaComponent == 0 && window.titlebarAppearsTransparent)
-        precondition(bridge.material?.superview === window.contentView?.superview)
+        precondition(window.styleMask.contains(.fullSizeContentView))
+        precondition(bridge.material?.superview === window.contentView)
         precondition(bridge.material?.blendingMode == .behindWindow)
+        precondition(bridge.material?.hitTest(NSPoint(x: 12, y: 12)) == nil, "Backdrop must leave input to the window content")
         window.setContentSize(NSSize(width: 720, height: 700))
         window.contentView?.layoutSubtreeIfNeeded()
-        precondition(bridge.material?.frame == window.contentView?.superview?.bounds, "Material must cover the entire resized window")
+        precondition(bridge.material?.frame == window.contentView?.bounds, "Material must cover the resized content area")
+        let materialFrame = window.convertToScreen(bridge.material!.convert(bridge.material!.bounds, to: nil))
+        precondition(materialFrame == window.frame, "Full-size content must place the backdrop behind the title bar")
         settings.reduceTransparency = true
         try await waitFor { window.isOpaque && bridge.material?.isHidden == true }
         precondition(window.backgroundColor.alphaComponent == 1 && !window.titlebarAppearsTransparent)

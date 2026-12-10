@@ -33,6 +33,10 @@ struct WindowSurfaceConfiguration: NSViewRepresentable {
     static func dismantleNSView(_ view: WindowSurfaceView, coordinator: ()) { view.detach() }
 }
 
+private final class WindowBackdropView: NSVisualEffectView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class WindowSurfaceView: NSView {
     var transparent = false
     private weak var configuredWindow: NSWindow?
@@ -55,20 +59,19 @@ final class WindowSurfaceView: NSView {
         window.titlebarSeparatorStyle = transparent ? .none : .automatic
         if transparent {
             window.styleMask.insert(.fullSizeContentView)
-            guard let frame = content.superview else { return }
-            if material?.superview !== frame {
+            if material?.superview !== content {
                 material?.removeFromSuperview()
-                let background = NSVisualEffectView(frame: frame.bounds)
-                // Keep the material in the native window hierarchy. Rendering it
-                // inside a SwiftUI glass effect prevents behind-window sampling.
+                let background = WindowBackdropView(frame: content.bounds)
+                // Full-size content extends behind the title bar and keeps the
+                // backdrop inside the window's supported content hierarchy.
                 background.blendingMode = .behindWindow
                 background.material = .underWindowBackground
                 background.state = .followsWindowActiveState
                 background.autoresizingMask = [.width, .height]
-                frame.addSubview(background, positioned: .below, relativeTo: content)
+                content.addSubview(background, positioned: .below, relativeTo: nil)
                 material = background
             }
-            material?.frame = frame.bounds
+            material?.frame = content.bounds
             material?.isHidden = false
         } else {
             material?.isHidden = true

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.1 - 2026-12-10
+
+- Place the Liquid Glass backdrop inside the supported window content area to avoid AppKit warnings.
+
 ## 2.3.0 - 2026-12-10
 
 - Add a size-limited local diagnostic journal for application and vault service failures, stalls, and recovery.
