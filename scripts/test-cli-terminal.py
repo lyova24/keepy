@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real CLI under a PTY; optionally render its ANSI screen for QA."""
 import argparse
+import concurrent.futures
 import fcntl
 import json
 import os
@@ -54,6 +55,22 @@ def render(data, path, width=90):
     image.save(path)
 
 
+def close_ssh_connection(listener):
+    try:
+        connection, _ = listener.accept()
+    except TimeoutError as error:
+        raise AssertionError('OpenSSH never connected to the local SSH listener') from error
+    with connection:
+        connection.settimeout(5)
+        with connection.makefile('rb') as client:
+            try:
+                banner = client.readline(256)
+            except TimeoutError as error:
+                raise AssertionError('Local SSH connection opened without a client banner') from error
+            assert banner.startswith(b'SSH-2.0-'), 'Expected the real SSH client banner'
+        connection.shutdown(socket.SHUT_WR)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=pathlib.Path)
@@ -77,13 +94,15 @@ def main():
         key_path = pathlib.Path(directory) / 'test-key'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key_path)], check=True)
         key = core_request('add_ssh_key', name='Synthetic SSH key', private_key=key_path.read_text())['ssh_keys'][0]['id']
-        refused = socket.socket()
-        refused.bind(('127.0.0.1', 0))  # Reserved, deliberately not listening; no external host is contacted.
-        refused_port = refused.getsockname()[1]
+        listener = socket.socket()
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        listener.settimeout(12)
+        port = listener.getsockname()[1]
         core_request('add_entry', parent_id=group, name='Server', fields=[
             {'label': 'Username', 'kind': 'text', 'masked': False, 'value': 'synthetic-user'},
             {'label': 'Password', 'kind': 'secret', 'masked': True, 'value': 'synthetic-secret'},
-            {'label': 'Connection test', 'kind': 'ssh', 'masked': False, 'value': '', 'ssh': {'user': 'synthetic', 'address': '127.0.0.1', 'port': refused_port, 'key_id': key}}])
+            {'label': 'Connection test', 'kind': 'ssh', 'masked': False, 'value': '', 'ssh': {'user': 'synthetic', 'address': '127.0.0.1', 'port': port, 'key_id': key}}])
         try:
             for columns, exit_signal in [(90, None), (48, None), (90, signal.SIGTERM)]:
                 master, slave = pty.openpty()
@@ -95,7 +114,9 @@ def main():
                 def until(text):
                     deadline = time.monotonic() + 12
                     while text not in data:
-                        assert time.monotonic() < deadline, '\n'.join(screen(data, width=columns))
+                        assert time.monotonic() < deadline, (
+                            f'Timed out waiting for {text!r}\n' + '\n'.join(screen(data, width=columns))
+                        )
                         if select.select([master], [], [], .1)[0]:
                             data.extend(os.read(master, 65536))
                     while select.select([master], [], [], .05)[0]:
@@ -149,7 +170,13 @@ def main():
                         step(b'\x1b[B', b'Enter connect SSH')
                         assert any(line.startswith('>') and line.endswith('Connection test')
                                    for line in screen(data, width=columns))
-                        step(b'\r', b'ssh: connect to host 127.0.0.1')
+                        # Finish the real client's loopback connection without relying on port refusal.
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as endpoint:
+                            accepted = endpoint.submit(close_ssh_connection, listener)
+                            data.clear()
+                            os.write(master, b'\r')
+                            accepted.result(timeout=18)
+                        until(b'Connection closed by 127.0.0.1')
                         until(b'SSH exited with an error')
                         assert not termios.tcgetattr(slave)[3] & termios.ECHO, 'TUI did not resume after SSH'
                         shot('ssh-returned')
@@ -174,7 +201,7 @@ def main():
                     os.close(master)
                     os.close(slave)
         finally:
-            refused.close()
+            listener.close()
             core.stdin.close()
             core.wait(timeout=8)
 
