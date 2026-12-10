@@ -9,6 +9,7 @@ struct EditorRoute: Identifiable {
     var kind: Kind
     var parentId: String?
     var insertionIndex: Int?
+    var revision: String? = nil
     var isInline: Bool {
         switch kind { case .entry, .group: return true; default: return false }
     }
@@ -43,6 +44,8 @@ struct EditorRoute: Identifiable {
     @Published var error: String?
     @Published var notice: String?
     @Published var editor: EditorRoute?
+    @Published var showingAgentAccess = false
+    @Published var agentRequests: [AgentRequest] = []
     @Published var showingKeys = false
     @Published var settingsSaving = false
     @Published var settingsHaveChanges = false
@@ -59,9 +62,10 @@ struct EditorRoute: Identifiable {
     @Published var touchIDInProgress = false
     var hasPendingEdits: Bool {
         UpdatePolicy.blocksRestart(busy: busy || settingsSaving, editor: editor != nil, keys: showingKeys,
-                                  prompt: sshPrompt != nil || showingTouchIDSetup, settings: settingsHaveChanges || vaultSettingsHaveChanges)
+                                  prompt: sshPrompt != nil || showingTouchIDSetup || showingAgentAccess, settings: settingsHaveChanges || vaultSettingsHaveChanges)
     }
-    @Published var deleteTarget: VaultNode?
+    @Published var deleteTarget: VaultNode? {didSet {deleteTargetRevision=deleteTarget == nil ? nil : vault?.revision}}
+    var deleteTargetRevision:String?
     @Published var sshPrompt: (entry: String, field: String)?
     let core: CoreClient
     private let pasteboard: NSPasteboard
@@ -116,6 +120,8 @@ struct EditorRoute: Identifiable {
                 else { vault = result.current }
             }
             activeSSH = Set(result.activeSsh.map { $0.fieldId })
+            try await refreshAgentAccess()
+            guard generation == epoch else { return }
             if selectedVaultId.isEmpty { selectedVaultId = vaults.first?.id ?? "" }
             ready = true
         } catch { fail(error) }
@@ -168,6 +174,8 @@ struct EditorRoute: Identifiable {
         guard serviceAvailable else { return }
         epoch += 1
         clearSession()
+        showingAgentAccess = false
+        agentRequests.removeAll()
         error = message
         serviceAvailable = false
         ready = true
@@ -202,6 +210,8 @@ struct EditorRoute: Identifiable {
         guard !busy, serviceAvailable else { return false }
         busy = true; defer { busy = false }; touch()
         let generation = epoch
+        var args=args
+        if ["update_entry","rename_node"].contains(command), args["expected_revision"] == nil, let revision=editor?.revision { args["expected_revision"]=revision }
         do {
             let result = try CoreClient.decoder.decode(Vault.self, from: await core.request(command, args))
             guard generation == epoch else { return false }
@@ -217,7 +227,7 @@ struct EditorRoute: Identifiable {
     func addGroup() { guard vault != nil, !busy, editor == nil, !vaultSettingsHaveChanges else { return }; clearFilters(); editor = EditorRoute(kind: .group(nil), parentId: destination) }
     func edit(_ node: VaultNode) {
         guard let current = vault?.node(node.id), !busy, editor == nil, !vaultSettingsHaveChanges else { return }
-        clearFilters(); editor = EditorRoute(kind: current.isGroup ? .group(current) : .entry(current), parentId: vault?.parent(of: current.id))
+        clearFilters(); editor = EditorRoute(kind: current.isGroup ? .group(current) : .entry(current), parentId: vault?.parent(of: current.id),revision:vault?.revision)
     }
     @discardableResult func setTags(_ tags: [TagColor], for node: VaultNode) async -> Bool {
         guard vault?.node(node.id) != nil, editor == nil, !vaultSettingsHaveChanges else { return false }
@@ -356,7 +366,7 @@ struct EditorRoute: Identifiable {
             }
         }
     }
-    func saveSettings(_ preferences: Preferences) async -> Bool {
+    func saveSettings(_ preferences: Preferences, expected: Preferences? = nil) async -> Bool {
         guard serviceAvailable, !busy, !settingsSaving else { return false }
         settingsSaving = true; defer { settingsSaving = false }
         let previous = settings
@@ -367,7 +377,8 @@ struct EditorRoute: Identifiable {
             }
             let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
             let payload = try JSONSerialization.jsonObject(with: encoder.encode(preferences))
-            do { _ = try await core.request("update_settings", ["settings": payload]) }
+            let base=try JSONSerialization.jsonObject(with:encoder.encode(expected ?? previous))
+            do { _ = try await core.request("update_settings", ["settings": payload,"expected_settings":base]) }
             catch {
                 if preferences.autostart != previous.autostart {
                     if previous.autostart { try? SMAppService.mainApp.register() }

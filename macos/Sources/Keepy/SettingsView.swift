@@ -7,6 +7,7 @@ struct GeneralSettingsView: View {
     @EnvironmentObject var updates: UpdateController
     @ViewState private var draft = Preferences()
     @ViewState private var saving = false
+    @ViewState private var base = Preferences()
     var body: some View {
         VStack(spacing: 0) {
             Form {
@@ -54,15 +55,18 @@ struct GeneralSettingsView: View {
             Divider()
             HStack {
                 Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development")").font(.caption).foregroundStyle(.secondary); Spacer()
-                Button("Cancel") { draft = store.settings; store.error = nil }
+                Button("Cancel") { draft = store.settings; base = store.settings; store.error = nil }
                     .disabled(draft == store.settings || saving)
                 if saving { ProgressView().controlSize(.small) }
-                Button("Save") { saving = true; Task { _ = await store.saveSettings(draft); saving = false } }.disabled(draft == store.settings || saving || !store.serviceAvailable)
+                Button("Save") { saving = true; Task { if await store.saveSettings(draft,expected:base) {base=draft}; saving = false } }.disabled(draft == store.settings || saving || !store.serviceAvailable)
             }.padding(16)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onAppear { draft = store.settings; store.error = nil }
+            .onAppear { draft = store.settings; base = store.settings; store.error = nil }
             .onChange(of: draft) { _, value in store.settingsHaveChanges = value != store.settings }
-            .onChange(of: store.settings) { _, value in store.settingsHaveChanges = draft != value }
+            .onChange(of: store.settings) { _, value in
+                if draft == base {draft=value;base=value}
+                store.settingsHaveChanges = draft != value
+            }
             .onDisappear { store.settingsHaveChanges = false }
     }
 }

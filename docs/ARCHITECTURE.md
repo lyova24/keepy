@@ -1,28 +1,35 @@
 # Architecture
 
-Version 2.2.2 is macOS-only. The presentation layer is SwiftUI/AppKit, built
-against the macOS SDK with a macOS 14 deployment target. There is no webview,
-HTML/JavaScript frontend, or Tauri runtime.
+The Keepy desktop app uses SwiftUI/AppKit and targets macOS 14 and later.
+`keepy-cli` runs on macOS, Linux, and Windows using the same Rust core.
 
 ## Components
 
 ```text
 SwiftUI application + AppKit outline + native system integrations
                     │ private inherited stdin/stdout pipes
-Rust service: src/protocol.rs → src/app.rs
+keepy-core pipe proxy ───── keepy-cli terminal / agent
+                    │ owner-authenticated Unix socket
+Shared Rust broker: src/protocol.rs → per-client src/app.rs
                     │ transactional operations
 src/core: model, validation, YAML import, Argon2id/XChaCha20-Poly1305
                     │ atomic writes
 config.json + vaults/<uuid>.bok
 ```
 
-The Keepy app bundle contains `Contents/MacOS/keepy` (Swift) and
-`Contents/MacOS/keepy-core` (Rust). The core starts once per application
-process. JSON requests and responses are newline framed with request IDs,
-serialized on a dedicated queue, and bounded to 72 MiB. No localhost server or
-persistent IPC socket is exposed. Secret arguments are sent over pipes, never
-command-line arguments. EOF locks and exits the service; a crashed service
-clears the native UI and reports an error. Reopening the app starts it again.
+The Keepy app bundle contains `Contents/MacOS/keepy` (Swift), `keepy-core`
+(the GUI pipe proxy) and `keepy-cli` (terminal and agent client). Both connect
+to one automatically started Rust broker per data directory. Every connection
+has an independent password-verified vault session, idle timer and SSH lifecycle.
+GUI unlocking never authorizes CLI access. JSON requests are newline framed with
+request IDs and bounded to 72 MiB in the core transport (8 MiB in the public CLI
+protocol). Secret arguments travel over private pipes and the owner-only local
+socket on macOS and Linux, or the owner-restricted named pipe on Windows.
+The broker verifies the connecting user and serializes refresh, command execution,
+and atomic persistence. It exits after three seconds without active clients or
+retained grants.
+EOF locks only that client's session. No network listener is exposed. See
+[CLI](CLI.md) for endpoint permissions, startup races and request limits.
 
 An exclusive file lock prevents simultaneous service writers for the same data
 directory; macOS app launches activate an existing instance. CoreClient handles
@@ -41,7 +48,7 @@ The native tree combines an OR across selected colors with text search; tag
 matches on a group include descendants, and ancestors of matching items remain
 visible. Filters are temporary session state and clear on lock or vault change.
 
-Only one vault can be unlocked at a time. Model changes clone the current data,
+Each client can unlock one vault at a time. Clients may unlock different vaults. Model changes clone the current data,
 validate, encrypt, atomically persist, and then commit the in-memory update.
 Names, fields, tags, and SSH key documents remain encrypted. Ordinary view
 responses contain no masked values or private key documents. Explicit reveal,
@@ -55,8 +62,8 @@ credential over the inherited pipe, outside ordinary view/bootstrap payloads.
 The Keychain stores the 32-byte password-derived wrapping key in a versioned,
 vault-bound credential under a current-biometry ACL; it never stores the password.
 Unlock uses a one-use, 60-second backend ticket. Locking invalidates the ticket
-and the native LAContext; UI generation checks reject late results. No extra
-server or unlock socket exists. See [Touch ID](TOUCH_ID.md) for the complete design,
+and the native LAContext; UI generation checks reject late results. Biometric credentials stay within
+the originating client connection; other clients still require their own authentication. See [Touch ID](TOUCH_ID.md) for the complete design,
 signing constraints, and hardware verification procedure.
 
 A backend watchdog enforces inactivity independently of the native UI's polling.
@@ -173,3 +180,14 @@ select compact entry/field labels, capped at 60 characters. Full labels include
 the path and are capped at 100 characters; tooltips always retain full context.
 The menu observes changes independently of vault updates and preserves field
 identities and action dispatch in either mode.
+
+## Shared terminal service
+
+The GUI's inherited-pipe `keepy-core` process now proxies to an owner-authenticated
+local Unix broker also used by `keepy-cli`. The broker owns the existing writer
+lock and gives every connection its own AppState, password-verified vault session,
+idle timer and SSH lifecycle. A request gate serializes refresh and atomic commit;
+refresh decrypts the latest payload with that session's vault key, and a changed
+password wrapping invalidates its authorization. No password is retained for
+refresh. GUI polling sees committed CLI edits through its ordinary bootstrap.
+See [CLI](CLI.md) for the endpoint/lifetime/security contract.

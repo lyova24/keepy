@@ -26,6 +26,8 @@ items:
         href: UPDATES.md
       - name: User guide
         href: USER_GUIDE.md
+      - name: Terminal and agent CLI
+        href: CLI.md
       - name: SSH private keys
         href: SSH_KEYS_V2.md
       - name: Touch ID

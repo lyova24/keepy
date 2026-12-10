@@ -234,6 +234,63 @@ pub struct FieldInput {
     pub ssh: Option<SshConnection>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveTarget {
+    pub index: Option<usize>,
+    pub before: Option<Uuid>,
+    pub after: Option<Uuid>,
+}
+impl MoveTarget {
+    fn validate(&self) -> Result<(), ModelError> {
+        if usize::from(self.index.is_some())
+            + usize::from(self.before.is_some())
+            + usize::from(self.after.is_some())
+            > 1
+        {
+            Err(ModelError::PositionOutOfBounds)
+        } else {
+            Ok(())
+        }
+    }
+}
+fn target_index(ids: &[Uuid], target: &MoveTarget) -> Result<usize, ModelError> {
+    target.validate()?;
+    if let Some(index) = target.index {
+        return if index <= ids.len() {
+            Ok(index)
+        } else {
+            Err(ModelError::PositionOutOfBounds)
+        };
+    }
+    if let Some(anchor) = target.before.or(target.after) {
+        let index = ids
+            .iter()
+            .position(|id| *id == anchor)
+            .ok_or(ModelError::NodeNotFound)?;
+        return Ok(index + usize::from(target.after.is_some()));
+    }
+    Ok(ids.len())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldPatch {
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub kind: Option<FieldKind>,
+    pub masked: Option<bool>,
+    pub ssh: Option<SshConnection>,
+    pub tags: Option<Vec<TagColor>>,
+}
+impl Drop for FieldPatch {
+    fn drop(&mut self) {
+        if let Some(value) = &mut self.value {
+            zeroize::Zeroize::zeroize(value);
+        }
+    }
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ModelError {
     #[error("tag names must contain at most 40 characters")]
@@ -404,6 +461,122 @@ impl VaultData {
         Ok(())
     }
 
+    pub fn patch_field(
+        &mut self,
+        entry_id: Uuid,
+        field_id: Option<Uuid>,
+        mut patch: FieldPatch,
+    ) -> Result<Uuid, ModelError> {
+        let entry = find_entry_mut(&mut self.nodes, entry_id).ok_or(ModelError::EntryNotFound)?;
+        let index = if let Some(id) = field_id {
+            entry
+                .fields
+                .iter()
+                .position(|f| f.id == id)
+                .ok_or(ModelError::FieldNotFound)?
+        } else {
+            entry.fields.len()
+        };
+        if index == entry.fields.len() && index >= MAX_FIELDS_PER_ENTRY {
+            return Err(ModelError::TooManyFields);
+        }
+        let old = entry.fields.get(index);
+        let id = field_id.unwrap_or_else(Uuid::new_v4);
+        let kind = patch
+            .kind
+            .unwrap_or_else(|| old.map_or(FieldKind::Text, |f| f.kind));
+        let default_mask = old
+            .filter(|f| f.kind == kind)
+            .map_or(kind == FieldKind::Secret, |f| f.masked);
+        let input = FieldInput {
+            id: Some(id),
+            label: patch
+                .label
+                .take()
+                .unwrap_or_else(|| old.map_or(String::new(), |f| f.label.clone())),
+            value: patch
+                .value
+                .take()
+                .unwrap_or_else(|| old.map_or(String::new(), |f| f.value.clone())),
+            kind,
+            masked: patch.masked.unwrap_or(default_mask),
+            tags: Some(
+                patch
+                    .tags
+                    .take()
+                    .unwrap_or_else(|| old.map_or(Vec::new(), |f| f.tags.clone())),
+            ),
+            ssh: if kind == FieldKind::Ssh {
+                patch.ssh.take().or_else(|| old.and_then(|f| f.ssh.clone()))
+            } else {
+                patch.ssh.take()
+            },
+        };
+        let mut checked = validated_fields(vec![input], &self.ssh_keys)?;
+        let field = checked.pop().ok_or(ModelError::FieldNotFound)?;
+        if index < entry.fields.len() {
+            zeroize::Zeroize::zeroize(&mut entry.fields[index].value);
+            entry.fields[index] = field;
+        } else {
+            entry.fields.push(field);
+        }
+        Ok(id)
+    }
+    pub fn delete_field(&mut self, entry_id: Uuid, field_id: Uuid) -> Result<(), ModelError> {
+        let entry = find_entry_mut(&mut self.nodes, entry_id).ok_or(ModelError::EntryNotFound)?;
+        let index = entry
+            .fields
+            .iter()
+            .position(|f| f.id == field_id)
+            .ok_or(ModelError::FieldNotFound)?;
+        let mut field = entry.fields.remove(index);
+        zeroize::Zeroize::zeroize(&mut field.value);
+        Ok(())
+    }
+
+    pub fn move_relative(
+        &mut self,
+        node_id: Uuid,
+        parent: Option<Uuid>,
+        target: &MoveTarget,
+    ) -> Result<(), ModelError> {
+        target.validate()?;
+        let (old_parent, _) =
+            node_location(&self.nodes, node_id, None).ok_or(ModelError::NodeNotFound)?;
+        if old_parent == parent && (target.before == Some(node_id) || target.after == Some(node_id))
+        {
+            return Ok(());
+        }
+        let ids: Vec<_> = children(&self.nodes, parent)
+            .ok_or(ModelError::ParentNotFound)?
+            .iter()
+            .map(Node::id)
+            .filter(|id| *id != node_id)
+            .collect();
+        self.move_node(node_id, parent, target_index(&ids, target)?)
+    }
+    pub fn move_field_relative(
+        &mut self,
+        entry_id: Uuid,
+        field_id: Uuid,
+        target: &MoveTarget,
+    ) -> Result<(), ModelError> {
+        target.validate()?;
+        let entry = find_entry(&self.nodes, entry_id).ok_or(ModelError::EntryNotFound)?;
+        if !entry.fields.iter().any(|f| f.id == field_id) {
+            return Err(ModelError::FieldNotFound);
+        }
+        if target.before == Some(field_id) || target.after == Some(field_id) {
+            return Ok(());
+        }
+        let ids: Vec<_> = entry
+            .fields
+            .iter()
+            .map(|f| f.id)
+            .filter(|id| *id != field_id)
+            .collect();
+        self.move_field(entry_id, field_id, target_index(&ids, target)?)
+    }
     pub fn move_field(
         &mut self,
         entry_id: Uuid,

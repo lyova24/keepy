@@ -1,21 +1,115 @@
 # Changelog
 
-## 2.3.1 - 2026-12-10
+## 2.3.25 - 2026-12-10
 
-- Place the Liquid Glass backdrop inside the supported window content area to avoid AppKit warnings.
+- Bundle `keepy-cli` in both macOS builds. Use it interactively or over a versioned agent protocol to browse and manage vaults, with independent GUI and terminal sessions.
+- Approve limited agent access from Keepy or a terminal, issue reusable scoped grants, and explicitly authorize access to credentials and SSH keys.
+- Keep the shared vault service alive when an agent runner terminates its CLI process group, and offer Restart Keepy from the vault service error screen.
+- Record service errors, unexpected exits, and stalls in a size-limited local diagnostic journal without storing vault contents or request arguments.
+- Make immediate vault locking on computer lock configurable. Display sleep alone no longer locks the vault ahead of the inactivity timer (#85).
+- Keep the Liquid Glass backdrop inside the supported window hierarchy to avoid AppKit warnings.
 
-## 2.3.0 - 2026-12-10
+## 2.3.24 - 2026-12-10
 
-- Add a size-limited local diagnostic journal for application and vault service failures, stalls, and recovery.
-
-## 2.2.12 - 2026-12-10
-
-- Make immediate vault locking on computer lock configurable and keep display sleep separate from inactivity (#85).
-
-## 2.2.11 - 2026-12-10
-
+- Keep the shared service running when an agent runner terminates its CLI process group.
 - Add Restart Keepy to the vault service error screen.
 - Keep command errors from triggering the vault service error screen.
+
+## 2.3.23 - 2026-11-02
+
+- Read approved SSH connection parameters and referenced private keys explicitly through the shared core (#81).
+
+## 2.3.22 - 2026-11-02
+
+- Add reusable scoped agent grants with private capability files, retained broker sessions and explicit revocation (#87).
+
+## 2.3.21 - 2026-11-02
+
+- Approve scoped agent requests in a human CLI without a GUI, including metadata-only discovery (#86).
+
+## 2.3.20 - 2026-10-23
+
+- Add Linux and Windows CLI runtimes, native clipboard ownership, default browsers and SSH in the current terminal (#84).
+
+## 2.3.19 - 2026-10-23
+
+- Make terminal unlock immediate and field actions match GUI, with visible actions and manual-copy fallback (#83).
+
+## 2.3.18 - 2026-10-23
+
+- Reject stale GUI and snapshot-based CLI saves without overwriting concurrent commits (#80).
+
+## 2.3.17 - 2026-10-23
+
+- Add native user-approved scoped agent access without sharing master passwords (#77).
+
+## 2.3.16 - 2026-10-23
+
+- Add partial security preferences, encrypted tray filters and activity-aware session expiry (#76).
+
+## 2.3.15 - 2026-10-23
+
+- Add vault renaming and atomic master-password changes with session invalidation (#75).
+
+## 2.3.14 - 2026-10-23
+
+- Add protected atomic YAML import with bounded append receipts (#74).
+
+## 2.3.13 - 2026-10-23
+
+- Add explicit validated URL opening with protected native dispatch and redacted feedback (#73).
+
+## 2.3.12 - 2026-10-23
+
+- Add explicit credential copy with native clipboard ownership and bounded cleanup (#72).
+
+## 2.3.11 - 2026-10-23
+
+- Add explicit terminal and agent SSH connections using short-lived one-key agents (#71).
+
+## 2.3.10 - 2026-10-19
+
+- Add protected CLI SSH key management and file import, stable replacement references and guarded deletion; bound encrypted vault writes (#70).
+
+## 2.3.9 - 2026-10-19
+
+- Add CLI item and field tags, encrypted custom color names and inherited tag filters combined with search (#69).
+
+## 2.3.8 - 2026-10-19
+
+- Add live terminal search with GUI matching semantics, protected metadata results and restored tree expansion (#68).
+
+## 2.3.7 - 2026-10-19
+
+- Add scoped atomic credential reads, private-stdin one-shot raw output and expiring explicit terminal reveals (#67).
+
+## 2.3.6 - 2026-10-19
+
+- Add transactional UUID-anchored moves and field ordering with terminal destination and position previews (#66).
+
+## 2.3.5 - 2026-10-19
+
+- Add atomic per-field patches and protected Text, Secret, URL and SSH editors with multiline paste and stable identities (#65).
+
+## 2.3.4 - 2026-10-19
+
+- Add CLI entry creation, atomic editing with preserved omitted credentials and confirmed deletion (#64).
+
+## 2.3.3 - 2026-10-19
+
+- Add atomic CLI folder creation, renaming and confirmed recursive deletion with keyboard destination selection (#63).
+
+## 2.3.2 - 2026-10-19
+
+- Add keyboard tree browsing and bounded metadata queries with stable vault, node and field references (#62).
+
+## 2.3.1 - 2026-10-19
+
+- Add independent CLI vault creation, selection, password unlock and locking through masked terminal forms and agent commands (#61).
+
+## 2.3.0 - 2026-10-19
+
+- Add the shared Rust broker with independent GUI/CLI authentication, a terminal shell, versioned agent sessions and packaged keepy-cli (#60).
 
 ## 2.2.10 - 2026-10-17
 

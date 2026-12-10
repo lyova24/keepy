@@ -6,6 +6,8 @@ use crate::core::{CredentialField, Entry, FieldKind, Group, Node, SshKey, TagCol
 #[derive(Debug, Serialize)]
 pub struct VaultView {
     pub id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     pub tray_tags: Vec<TagColor>,
     pub tag_names: std::collections::BTreeMap<TagColor, String>,
     pub ssh_keys: Vec<SshKeyView>,
@@ -64,9 +66,15 @@ pub struct SshConnectionView {
 }
 
 impl VaultView {
+    pub fn from_unlocked(vault: &crate::core::UnlockedVault) -> Self {
+        let mut view = Self::from_data(vault.vault_id(), vault.data());
+        view.revision = Some(vault.revision().to_owned());
+        view
+    }
     pub fn from_data(id: Uuid, data: &VaultData) -> Self {
         Self {
             id,
+            revision: None,
             tray_tags: data.tray_tags.clone(),
             tag_names: data.tag_names.clone(),
             ssh_keys: data.ssh_keys.iter().map(SshKeyView::from).collect(),

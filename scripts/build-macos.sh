@@ -30,6 +30,10 @@ ditto target/sparkle/Sparkle.framework "$app/Contents/Frameworks/Sparkle.framewo
   -F target/sparkle -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   macos/Sources/Keepy/*.swift -o "$app/Contents/MacOS/keepy"
 cp "target/$rust_target/release/keepy-core" "$app/Contents/MacOS/"
+cp "target/$rust_target/release/keepy-cli" "$app/Contents/MacOS/"
+"$KEEPY_SWIFTC" -O -swift-version 5 -warnings-as-errors -sdk "$SDKROOT" \
+  -target "$arch-apple-macosx14.0" -module-cache-path "$KEEPY_SWIFT_MODULE_CACHE" \
+  macos/Helpers/Pasteboard.swift -o "$app/Contents/MacOS/keepy-pasteboard"
 cp macos/Info.plist "$app/Contents/Info.plist"
 iconset="target/macos/$arch/AppIcon.iconset"
 mkdir -p "$iconset"
@@ -40,6 +44,8 @@ for size in 16 32 128 256 512; do
 done
 python3 scripts/create-icns.py "$iconset" "$app/Contents/Resources/AppIcon.icns"
 codesign --force --sign "${KEEPY_SIGN_IDENTITY:--}" --options runtime "$app/Contents/MacOS/keepy-core"
+codesign --force --sign "${KEEPY_SIGN_IDENTITY:--}" --options runtime "$app/Contents/MacOS/keepy-cli"
+codesign --force --sign "${KEEPY_SIGN_IDENTITY:--}" --options runtime "$app/Contents/MacOS/keepy-pasteboard"
 # Keep Sparkle's upstream signature for ad-hoc development bundles. Developer ID
 # distribution must sign nested helpers inside-out with the same identity.
 if [[ "${KEEPY_SIGN_IDENTITY:--}" != - ]]; then

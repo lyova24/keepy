@@ -5,6 +5,7 @@ struct SSHKeysEditor: View {
     @EnvironmentObject var store: AppStore
     let vaultID: String
     @ViewState private var selection: String?
+    @ViewState private var baseRevision: String?
     @ViewState private var name = ""
     @ViewState private var privateKey = ""
     @ViewState private var deleteKey = false
@@ -33,11 +34,12 @@ struct SSHKeysEditor: View {
                 Task {
                     guard store.vault?.id == vaultID else { return }
                     var args: [String: Any] = ["name": name]
-                    if let selected {
-                        args["key_id"] = selected.id
+                    if let selection {
+                        args["key_id"] = selection
+                        args["expected_revision"] = baseRevision as Any? ?? NSNull()
                         if !privateKey.isEmpty { args["private_key"] = privateKey }
                     } else { args["private_key"] = privateKey }
-                    if await store.mutate(selected == nil ? "add_ssh_key" : "update_ssh_key", args) { choose(""); store.notice = "SSH key saved." }
+                    if await store.mutate(selection == nil ? "add_ssh_key" : "update_ssh_key", args) { choose(""); store.notice = "SSH key saved." }
                 }
             }.buttonStyle(.borderedProminent).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (selected == nil && privateKey.isEmpty) || store.busy)
             EditorError()
@@ -54,11 +56,11 @@ struct SSHKeysEditor: View {
             }
             .confirmationDialog("Delete this SSH key?", isPresented: $deleteKey, titleVisibility: .visible) {
                 Button("Delete", role: .destructive) {
-                    if let selected { Task { guard store.vault?.id == vaultID else { return }; if await store.mutate("delete_ssh_key", ["key_id": selected.id]) { choose("") } } }
+                    if let selected { Task { guard store.vault?.id == vaultID else { return }; if await store.mutate("delete_ssh_key", ["key_id": selected.id,"expected_revision":baseRevision as Any? ?? NSNull()]) { choose("") } } }
                 }
             } message: { Text("Keys used by SSH connection fields cannot be deleted.") }
     }
-    private func choose(_ id: String) { selection = id.isEmpty ? nil : id; name = selected?.name ?? ""; privateKey = ""; store.error = nil; store.vaultSettingsHaveChanges = false }
+    private func choose(_ id: String) { baseRevision=store.vault?.revision; selection = id.isEmpty ? nil : id; name = selected?.name ?? ""; privateKey = ""; store.error = nil; store.vaultSettingsHaveChanges = false }
     func importKey() {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
         panel.begin { response in

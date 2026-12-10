@@ -15,7 +15,7 @@ ssh-keygen -q -t ed25519 -N 'synthetic-tray-passphrase' -f "$scratch/tray-key"
   macos/Sources/Keepy/AppDiagnostics.swift macos/Tests/NativeDiagnostics.swift \
   macos/Sources/Keepy/TouchID.swift macos/Sources/Keepy/VaultManagement.swift \
   macos/Tests/NativeTouchID.swift \
-  macos/Sources/Keepy/AppStore.swift macos/Sources/Keepy/WorkspaceView.swift \
+  macos/Sources/Keepy/AgentAccess.swift macos/Sources/Keepy/AppStore.swift macos/Sources/Keepy/WorkspaceView.swift \
   macos/Sources/Keepy/VaultOutline.swift macos/Sources/Keepy/Editors.swift \
   macos/Sources/Keepy/SSHKeysEditor.swift macos/Tests/NativeStore.swift \
   macos/Sources/Keepy/WindowSurface.swift \
@@ -26,7 +26,7 @@ ssh-keygen -q -t ed25519 -N 'synthetic-tray-passphrase' -f "$scratch/tray-key"
   macos/Tests/NativeTagFilter.swift \
   macos/Sources/Keepy/TrayShortcut.swift macos/Sources/Keepy/TrayMenu.swift macos/Sources/Keepy/TrayTags.swift macos/Sources/Keepy/TagNames.swift \
   macos/Tests/NativeTrayShortcut.swift macos/Tests/NativeVaultManagement.swift macos/Tests/NativeTrayTags.swift macos/Tests/NativeTagNames.swift \
-  macos/Tests/Integration.swift -o "$scratch/integration"
+  macos/Tests/NativeAgentAccess.swift macos/Tests/Integration.swift -o "$scratch/integration"
 KEEPY_DATA_DIR="$scratch/data" "$scratch/integration" \
   "$PWD/target/macos/$arch/Keepy.app/Contents/MacOS/keepy-core" "$scratch/test-key" "$scratch/tray-key" | tee "$scratch/native-output.log"
 if ! grep -q '^Native pipe integration passed:' "$scratch/native-output.log"; then

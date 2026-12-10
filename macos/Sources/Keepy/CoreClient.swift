@@ -87,6 +87,10 @@ final class CoreClient: @unchecked Sendable {
                     }
                     if let error = response["error"] as? String {
                         let code = (response["error_code"] as? String).flatMap(AppDiagnostics.Code.init(rawValue:)) ?? .unexpected
+                        // The detached broker reports only this fixed startup event over the GUI pipe.
+                        if code == .serviceUnavailable, response["service_event"] as? String == AppDiagnostics.Event.serviceStartupConfig.rawValue {
+                            journal.record(.core, .serviceStartupConfig, number: (response["os_code"] as? Int32).map(Int.init))
+                        }
                         throw CoreError(message: error, serviceUnavailable: code == .serviceUnavailable, code: code, rejected: true)
                     }
                     let result = response["result"] ?? NSNull()

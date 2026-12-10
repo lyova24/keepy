@@ -31,6 +31,7 @@ import CoreServices
                 Button("New Vault…") { store.editor = EditorRoute(kind: .createVault) }.disabled(store.busy || !store.serviceAvailable || store.editor != nil || store.vaultSettingsHaveChanges)
             }
             CommandMenu("Vault") {
+                Button("Agent Access…") { store.showingAgentAccess=true }.disabled(!store.serviceAvailable || store.editor != nil)
                 Button("Current Vault Settings…") { store.openVaultSettings(.overview) }.disabled(!store.canManageVault)
                 Divider()
                 Button("Lock Vault") { store.lock() }.keyboardShortcut("l", modifiers: [.command, .shift]).disabled(store.vault == nil)

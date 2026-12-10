@@ -40,7 +40,7 @@ def main():
         info = plistlib.load(source)
     if info.get('LSMinimumSystemVersion') != '14.0':
         raise ValueError('Bundle LSMinimumSystemVersion must remain 14.0')
-    for name in ['keepy', 'keepy-core']:
+    for name in ['keepy', 'keepy-core', 'keepy-cli', 'keepy-pasteboard']:
         verify_binary(args.app / 'Contents/MacOS' / name, args.arch)
     if args.helper:
         import platform

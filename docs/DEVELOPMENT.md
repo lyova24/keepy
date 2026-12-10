@@ -92,6 +92,10 @@ per-vault preferences, inherited and field tags, deduplication, copy/URL/SSH act
 editor guards, live menu refresh and empty/locked states. Native store tests verify tag
 filter cleanup, clipboard ownership, clearing on lock, and protection from
 late reveal responses on a private test pasteboard.
+Run `python3 scripts/test-cli-terminal.py target/debug/keepy-cli` to verify TUI
+keyboard navigation, signal handling and raw-mode restoration on synthetic data.
+Optional `--render-dir target/cli-qa` emits terminal-screen PNGs when Pillow is installed.
+
 Visually verify native windows, editing, drag-and-drop, lock/unlock, Settings,
 appearance and Liquid Glass using synthetic data before shipping UI changes.
 
@@ -143,8 +147,8 @@ a provisioned runner with that toolchain if `xcode-27` is unavailable. See the
 [runner image inventory](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md).
 CI also checks both native bundles, Rust and Swift.
 The Intel bundle is cross-compiled on Apple Silicon; interactive runtime checks
-on Intel hardware remain part of release verification. Security checks run on
-macOS and use cargo-deny and cargo-audit. The version-tag release workflow
+on Intel hardware remain part of release verification. Dependency security
+checks use cargo-deny and cargo-audit on hosted Linux runners. The version-tag release workflow
 publishes signed updates and recovery DMGs; see [In-app updates](UPDATES.md)
 for signing setup and publishing. No workflow closes GitHub issues automatically.
 
@@ -189,3 +193,5 @@ label bounds, tooltip context, immediate menu refresh and UserDefaults restart
 persistence. Visually verify General, every vault page, discard/cancel/save,
 window close/reopen, lock visibility, and compact/full tray groups in both themes.
 Use an isolated `KEEPY_DATA_DIR` for all UI verification.
+
+See [Keepy CLI](CLI.md) for terminal packaging and the agent protocol.

@@ -26,6 +26,7 @@ final class AppDiagnostics: @unchecked Sendable {
         case serviceStartupStorage = "service_startup_storage"
         case serviceStartupLock = "service_startup_lock"
         case serviceStartupConfig = "service_startup_config"
+        case serviceStartupConnect = "service_startup_connect"
         case serviceProtocolIO = "service_protocol_io"
         case servicePanic = "service_panic"
 
@@ -54,6 +55,7 @@ final class AppDiagnostics: @unchecked Sendable {
         case sshFieldInvalid = "ssh_field_invalid", sshPassphraseRequired = "ssh_passphrase_required"
         case sshPassphraseInvalid = "ssh_passphrase_invalid", sshSessionActive = "ssh_session_active"
         case sshSessionFailed = "ssh_session_failed"
+        case vaultChanged = "vault_changed", accessDenied = "access_denied"
     }
     private struct Entry: Encodable, Sendable {
         let timestamp: Date
@@ -69,7 +71,7 @@ final class AppDiagnostics: @unchecked Sendable {
 
     static let shared = AppDiagnostics()
     private static let operations: Set<String> = [
-        "add_entry", "add_group", "add_ssh_key", "begin_biometric_unlock", "biometric_binding",
+        "access_decide", "access_revoke", "access_ui_poll", "add_entry", "add_group", "add_ssh_key", "begin_biometric_unlock", "biometric_binding",
         "bootstrap", "change_master_password", "connect_ssh", "copy_field", "create_vault",
         "delete_node", "delete_ssh_key", "disconnect_ssh", "enroll_biometric", "import_yaml_file",
         "lock_vault", "move_field", "move_node", "open_url", "rename_node", "rename_ssh_key",
@@ -323,7 +325,7 @@ final class CoreDiagnosticInput: @unchecked Sendable {
         guard (2...3).contains(fields.count), fields[0] == "KEEPY_DIAG",
               let event = AppDiagnostics.Event(rawValue: String(fields[1])) else { return }
         switch event {
-        case .serviceStartupStorage, .serviceStartupLock, .serviceStartupConfig, .serviceProtocolIO, .servicePanic:
+        case .serviceStartupStorage, .serviceStartupLock, .serviceStartupConfig, .serviceStartupConnect, .serviceProtocolIO, .servicePanic:
             let number = fields.count == 3 ? Int32(fields[2]) : nil
             guard fields.count == 2 || number != nil else { return }
             journal.record(.core, event, number: number.map(Int.init))

@@ -7,16 +7,18 @@ pub enum ServiceEvent {
     StartupStorage,
     StartupLock,
     StartupConfig,
+    StartupConnect,
     ProtocolIo,
     Panic,
 }
 
 impl ServiceEvent {
-    const fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::StartupStorage => "service_startup_storage",
             Self::StartupLock => "service_startup_lock",
             Self::StartupConfig => "service_startup_config",
+            Self::StartupConnect => "service_startup_connect",
             Self::ProtocolIo => "service_protocol_io",
             Self::Panic => "service_panic",
         }
@@ -38,6 +40,30 @@ fn write_event(
 
 pub fn report(event: ServiceEvent, os_code: Option<i32>) {
     let _ = write_event(io::stderr().lock(), event, os_code);
+}
+
+pub(crate) fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|_| report(ServiceEvent::Panic, None)));
+}
+
+pub(crate) fn report_connect_error(error: &io::Error) {
+    if let Some(storage_error) = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<StorageError>())
+    {
+        let event = match storage_error {
+            StorageError::AlreadyRunning => ServiceEvent::StartupLock,
+            _ => ServiceEvent::StartupStorage,
+        };
+        report(event, storage_os_code(storage_error));
+    } else {
+        report(ServiceEvent::StartupConnect, error.raw_os_error());
+    }
+}
+
+pub(crate) fn startup_error(event: ServiceEvent, error: StorageError) -> io::Error {
+    report(event, storage_os_code(&error));
+    io::Error::other(error)
 }
 
 pub fn storage_os_code(error: &StorageError) -> Option<i32> {

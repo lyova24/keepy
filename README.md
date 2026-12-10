@@ -8,7 +8,7 @@
 
 A native macOS application for local, encrypted credential collections.
 Formerly bunch-of-keys; existing vaults migrate automatically to Keepy.
-Current version: **2.2.10**. Requires **macOS 14 Sonoma or later**.
+Current version: **2.3.23**. Requires **macOS 14 Sonoma or later**.
 
 The interface uses SwiftUI and AppKit: a standard Mac window, a compact tree with
 keyboard navigation and drag-and-drop, native menus, file panels, and Settings.
@@ -73,3 +73,5 @@ installation, illustrated user guide, SSH keys, and contributor documentation.
 - [SSH keys](docs/SSH_KEYS_V2.md)
 - [Security policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
+
+See [Keepy CLI](docs/CLI.md) for terminal and agent access.

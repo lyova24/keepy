@@ -1,7 +1,7 @@
 [package]
 name = "keepy"
-version = "2.3.1"
-description = "Keepy, a native macOS encrypted credential manager"
+version = "2.3.25"
+description = "Keepy encrypted credential manager with a cross-platform CLI and native macOS app"
 authors = ["Keepy contributors"]
 edition = "2024"
 license = "MIT"
@@ -11,7 +11,13 @@ rust-version = "1.89"
 name = "keepy-core"
 path = "src/main.rs"
 
+[[bin]]
+name = "keepy-cli"
+path = "src/bin/keepy-cli.rs"
+
 [dependencies]
+crossterm = "0.29"
+signal-hook = "0.3"
 argon2 = { version = "0.5.3", features = ["std", "zeroize"] }
 base64 = "0.22.1"
 chacha20poly1305 = "0.10.1"
@@ -24,11 +30,14 @@ serde_yaml_ng = "0.10"
 ssh-key = { version = "0.6.7", features = ["crypto", "encryption", "rand_core"] }
 ssh-agent-lib = "0.6"
 signature = "2"
+sha2 = "0.10"
+subtle = "2"
 sha1 = { version = "0.10", default-features = false, features = ["oid"] }
 thiserror = "2.0"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1.10", features = ["serde", "v4"] }
 zeroize = "1.8"
+webbrowser = "1"
 
 [dev-dependencies]
 tempfile = "3"
@@ -41,3 +50,13 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
+
+[target."cfg(windows)".dependencies]
+interprocess = { version = "2.4", features = ["tokio"] }
+widestring = "1"
+clipboard-win = { version = "5", features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+arboard = { version = "3.6", default-features = false }
+wl-clipboard-rs = "0.9"

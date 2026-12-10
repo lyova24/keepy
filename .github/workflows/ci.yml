@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [master, macos]
+    branches: [master, macos, keepy-cli]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -45,6 +45,9 @@ jobs:
         env:
           KEEPY_ARCH: ${{ matrix.arch }}
         run: bash scripts/build-macos.sh
+      - name: Human terminal acceptance
+        if: matrix.arch == 'arm64'
+        run: bash scripts/test-cli-human.sh
       - name: Test Swift client against the bundled service
         if: matrix.arch == 'arm64'
         run: bash scripts/test-native.sh

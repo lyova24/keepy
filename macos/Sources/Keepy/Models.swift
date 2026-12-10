@@ -58,6 +58,7 @@ struct Bootstrap: Decodable {
 struct ActiveConnection: Decodable { var entryId: String; var fieldId: String }
 struct Vault: Decodable, Equatable {
     var id: String
+    var revision: String? = nil
     var sshKeys: [SSHKey]
     var nodes: [VaultNode]
     var trayTags: [TagColor]
@@ -65,10 +66,11 @@ struct Vault: Decodable, Equatable {
     init(id: String, sshKeys: [SSHKey], nodes: [VaultNode], trayTags: [TagColor] = [], tagNames: [String: String] = [:]) {
         self.id = id; self.sshKeys = sshKeys; self.nodes = nodes; self.trayTags = trayTags; self.tagNames = tagNames
     }
-    private enum CodingKeys: String, CodingKey { case id, sshKeys, nodes, trayTags, tagNames }
+    private enum CodingKeys: String, CodingKey { case id, revision, sshKeys, nodes, trayTags, tagNames }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
+        revision = try values.decodeIfPresent(String.self, forKey:.revision)
         sshKeys = try values.decode([SSHKey].self, forKey: .sshKeys)
         nodes = try values.decode([VaultNode].self, forKey: .nodes)
         trayTags = try values.decodeIfPresent([TagColor].self, forKey: .trayTags) ?? []

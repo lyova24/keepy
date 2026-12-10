@@ -113,6 +113,8 @@ struct WorkspaceView: View {
                     .disabled(store.busy || !store.ready || !store.serviceAvailable || store.editor != nil || store.vaultSettingsHaveChanges)
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                Button("Agent Access (\(store.agentRequests.filter {$0.state=="pending"}.count))", systemImage:"person.badge.key") { store.showingAgentAccess=true }
+                    .disabled(!store.serviceAvailable || store.busy || store.editor != nil || store.showingKeys)
                 if store.vault != nil {
                     Button("Edit", systemImage: "square.and.pencil") { if let node = store.selectedNode { store.edit(node) } }
                         .disabled(store.selectedNode == nil || store.busy || store.editor != nil || store.vaultSettingsHaveChanges).help("Edit Selection (⌘E)")
@@ -132,16 +134,17 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .sheet(isPresented:$store.showingAgentAccess) { AgentAccessView().environmentObject(store).preferredColorScheme(store.colorScheme) }
         .sheet(item: Binding(get: { store.editor?.isInline == false ? store.editor : nil }, set: { if $0 == nil && store.editor?.isInline == false { store.editor = nil } })) { route in EditorView(route: route).environmentObject(store).preferredColorScheme(store.colorScheme) }
         .task(id: store.touchIDVaultID) { await store.refreshTouchID() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await store.refreshTouchID() } }
         .sheet(isPresented: Binding(get: { store.sshPrompt != nil }, set: { if !$0 { store.sshPrompt = nil } })) { SSHPassphraseView().environmentObject(store) }
-        .alert(AppLogo.name, isPresented: Binding(get: { store.serviceAvailable && store.error != nil && store.editor == nil && store.sshPrompt == nil && !store.showingKeys && !store.settingsPresented }, set: { if !$0 && store.serviceAvailable { store.error = nil } })) {
+        .alert(AppLogo.name, isPresented: Binding(get: { store.serviceAvailable && store.error != nil && store.editor == nil && store.sshPrompt == nil && !store.showingKeys && !store.settingsPresented && !store.showingAgentAccess }, set: { if !$0 && store.serviceAvailable { store.error = nil } })) {
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }
         .confirmationDialog("Delete \(store.deleteTarget?.name ?? "item")?", isPresented: Binding(get: { store.deleteTarget != nil }, set: { if !$0 { store.deleteTarget = nil } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
-                if let node = store.deleteTarget { Task { await store.mutate("delete_node", ["node_id": node.id]); store.deleteTarget = nil } }
+                if let node = store.deleteTarget { let revision=store.deleteTargetRevision; Task { await store.mutate("delete_node", ["node_id": node.id,"expected_revision":revision as Any? ?? NSNull()]); store.deleteTarget = nil } }
             }
         } message: { Text("This removes the item and all of its contents from the vault.") }
     }

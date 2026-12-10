@@ -185,7 +185,14 @@ impl VaultEnvelope {
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, CryptoError> {
-        serde_json::to_vec_pretty(self).map_err(CryptoError::Serialize)
+        if self.payload.ciphertext.len() >= MAX_ENVELOPE_BYTES {
+            return Err(CryptoError::EnvelopeTooLarge);
+        }
+        let bytes = serde_json::to_vec_pretty(self).map_err(CryptoError::Serialize)?;
+        if bytes.len() > MAX_ENVELOPE_BYTES {
+            return Err(CryptoError::EnvelopeTooLarge);
+        }
+        Ok(bytes)
     }
 
     pub fn vault_id(&self) -> Uuid {
@@ -304,6 +311,42 @@ impl VaultEnvelope {
 }
 
 impl UnlockedVault {
+    pub(crate) fn revision(&self) -> &str {
+        &self.envelope.payload.nonce
+    }
+    /// Service-internal consent transfer. Never serialized or sent over IPC.
+    pub(crate) fn approved_session_copy(&self) -> Self {
+        Self {
+            envelope: self.envelope.clone(),
+            key: self.key.clone(),
+            data: self.data.clone(),
+        }
+    }
+    /// Refresh another authenticated client's committed data without retaining a password.
+    /// Password rewrapping invalidates the previous authorization, even though the data key
+    /// itself is unchanged. Called only under the broker's serialized request gate.
+    pub(crate) fn refresh(&mut self, envelope: VaultEnvelope) -> Result<(), CryptoError> {
+        if envelope.biometric_binding()? != self.envelope.biometric_binding()? {
+            return Err(CryptoError::InvalidBiometricCredential);
+        }
+        if self.envelope.payload.nonce == envelope.payload.nonce {
+            return Ok(());
+        }
+        let plaintext = Zeroizing::new(
+            decrypt_blob(
+                &self.key,
+                &envelope.payload,
+                associated_data(self.vault_id(), "payload").as_bytes(),
+            )
+            .map_err(|_| CryptoError::DamagedPayload)?,
+        );
+        let mut data: VaultData =
+            serde_json::from_slice(&plaintext).map_err(CryptoError::Deserialize)?;
+        data.migrate().map_err(|_| CryptoError::DamagedPayload)?;
+        self.commit(data, envelope);
+        Ok(())
+    }
+
     pub fn vault_id(&self) -> Uuid {
         self.envelope.vault_id
     }
@@ -752,5 +795,16 @@ mod tests {
             changed.unlock_biometric(&current).unwrap().data(),
             unlocked.data()
         );
+    }
+    #[test]
+    fn oversized_updates_are_rejected_before_a_file_can_become_unreadable() {
+        let vault =
+            VaultEnvelope::create_with_parameters(b"password123", sample_data(), TEST_KDF).unwrap();
+        let mut envelope = vault.envelope().clone();
+        envelope.payload.ciphertext = "X".repeat(MAX_ENVELOPE_BYTES);
+        assert!(matches!(
+            envelope.to_bytes(),
+            Err(CryptoError::EnvelopeTooLarge)
+        ));
     }
 }

@@ -52,7 +52,7 @@ above. See [Touch ID design](docs/TOUCH_ID.md).
 - Password strings and cryptographic keys are zeroized on drop where the Rust
   ownership model permits it.
 - Masked values are not sent to the native UI until the user explicitly reveals
-  them, and their contents are not included in UI search. Explicit copy actions request a value by entry/field ID over private pipes
+  them, and their contents are not included in UI search. Explicit copy actions request a value by entry/field ID over private pipes and the peer-authenticated owner-only local socket
   and write it with NSPasteboard; private SSH keys are never copied.
 - The clipboard is cleared only if its change counter still matches the app’s
   write, avoiding deletion of unrelated clipboard contents.
@@ -60,7 +60,9 @@ above. See [Touch ID design](docs/TOUCH_ID.md).
   lock the vault. Distributed screen-lock notifications provide an additional
   best-effort signal.
 - Closing the window hides it; locking explicitly drops decrypted vault data.
-  Use the menu bar's `Quit` action to terminate the process.
+  Each GUI/CLI client authenticates independently; lock/exit affects its own
+  connection. The shared broker exits after the last client disconnects.
+  Use the menu bar's `Quit` action to disconnect the GUI.
 - Vault files are written atomically and use mode `0600` on Unix. Application
   directories use mode `0700`.
 

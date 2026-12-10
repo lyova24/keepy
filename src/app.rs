@@ -28,12 +28,16 @@ struct Session {
 }
 
 pub struct AppState {
+    pub(crate) access: Arc<crate::access::AccessHub>,
+    pub(crate) access_id: Mutex<Option<Uuid>>,
+    generation: std::sync::atomic::AtomicU64,
     storage: AppStorage,
     config: Mutex<AppConfig>,
     session: Mutex<Option<Session>>,
     last_activity: Mutex<Instant>,
     active_ssh: Mutex<HashMap<(Uuid, Uuid), ActiveSshSession>>,
     biometric_request: Mutex<Option<BiometricRequest>>,
+    clipboard: Mutex<Option<crate::clipboard::ClipboardLease>>,
 }
 
 struct BiometricRequest {
@@ -69,6 +73,16 @@ pub struct VaultSummary {
 
 #[derive(Debug, Error)]
 pub enum AppError {
+    #[error(
+        "Data changed in another client. Your draft was kept. Cancel and reopen the editor to review the latest data before saving."
+    )]
+    StaleDraft,
+    #[error("clipboard is unavailable; install the matching keepy-pasteboard helper")]
+    ClipboardUnavailable,
+    #[error("default browser could not be opened")]
+    UrlLaunchFailed,
+    #[error("YAML is invalid or unsupported; no data was imported")]
+    InvalidYaml,
     #[error("application state is unavailable")]
     StateUnavailable,
     #[error("a vault must be unlocked first")]
@@ -112,14 +126,63 @@ pub enum AppError {
 }
 
 impl AppState {
+    /// Broker gate serializes refresh + command + persistence across all clients.
+    /// Each connection keeps its own password-verified session and idle timer.
+    pub(crate) fn refresh_current(&self) -> Result<(), AppError> {
+        let mut config = self.config.lock().map_err(|_| AppError::StateUnavailable)?;
+        *config = self.storage.load_config()?;
+        let mut guard = self
+            .session
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)?;
+        if let Some(session) = guard.as_mut() {
+            let record = config
+                .vaults
+                .iter()
+                .find(|r| r.id == session.record.id)
+                .cloned();
+            let result = (|| -> Result<(), AppError> {
+                let record = record.ok_or(AppError::VaultNotFound)?;
+                let envelope = VaultEnvelope::from_bytes(&self.storage.read_vault(&record)?)?;
+                session.vault.refresh(envelope)?;
+                session.record = record;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                *guard = None;
+                drop(guard);
+                drop(config);
+                self.lock();
+                return Err(error);
+            }
+        }
+        drop(guard);
+        drop(config);
+        self.expire_if_idle();
+        let access_id = *self
+            .access_id
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)?;
+        if let Some(id) = access_id
+            && !self.access.valid(id)
+        {
+            self.lock();
+        }
+        Ok(())
+    }
+
     pub fn new(storage: AppStorage, config: AppConfig) -> Self {
         Self {
+            access: Arc::new(crate::access::AccessHub::default()),
+            access_id: Mutex::new(None),
+            generation: std::sync::atomic::AtomicU64::new(0),
             storage,
             config: Mutex::new(config),
             session: Mutex::new(None),
             last_activity: Mutex::new(Instant::now()),
             active_ssh: Mutex::new(HashMap::new()),
             biometric_request: Mutex::new(None),
+            clipboard: Mutex::new(None),
         }
     }
 
@@ -128,8 +191,34 @@ impl AppState {
             *last = Instant::now();
         }
     }
+    pub(crate) fn check_preconditions(
+        &self,
+        revision: Option<&str>,
+        settings: Option<&Settings>,
+    ) -> Result<(), AppError> {
+        if let Some(expected) = settings
+            && self
+                .config
+                .lock()
+                .map_err(|_| AppError::StateUnavailable)?
+                .settings
+                != *expected
+        {
+            return Err(AppError::StaleDraft);
+        }
+        if let Some(expected) = revision {
+            let session = self
+                .session
+                .lock()
+                .map_err(|_| AppError::StateUnavailable)?;
+            if session.as_ref().ok_or(AppError::Locked)?.vault.revision() != expected {
+                return Err(AppError::StaleDraft);
+            }
+        }
+        Ok(())
+    }
 
-    pub fn spawn_idle_monitor(self: &Arc<Self>) {
+    pub fn spawn_idle_monitor(self: &Arc<Self>, gate: Arc<Mutex<()>>) {
         let state = Arc::downgrade(self);
         thread::spawn(move || {
             loop {
@@ -137,7 +226,12 @@ impl AppState {
                 let Some(state) = state.upgrade() else {
                     break;
                 };
-                state.expire_if_idle();
+                if let Ok(_guard) = gate.lock() {
+                    if state.refresh_current().is_err() {
+                        state.lock();
+                    }
+                    state.expire_if_idle();
+                }
             }
         });
     }
@@ -155,13 +249,94 @@ impl AppState {
     }
 
     pub fn lock(&self) -> bool {
+        let locked = self.session.lock().is_ok_and(|mut session| {
+            self.generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            session.take().is_some()
+        });
         if let Ok(mut request) = self.biometric_request.lock() {
             *request = None;
         }
         self.stop_ssh_sessions();
-        self.session
+        if let Ok(mut clipboard) = self.clipboard.lock() {
+            clipboard.take();
+        }
+        locked
+    }
+
+    pub(crate) fn with_access(mut self, access: Arc<crate::access::AccessHub>) -> Self {
+        self.access = access;
+        self
+    }
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub(crate) fn matches_session(&self, vault: Uuid, generation: u64) -> bool {
+        self.session.lock().is_ok_and(|session| {
+            session.as_ref().is_some_and(|s| s.record.id == vault)
+                && self.generation() == generation
+        })
+    }
+    pub(crate) fn retained_session(&self, vault: Uuid) -> Result<Arc<Self>, AppError> {
+        let keeper = Arc::new(
+            Self::new(self.storage.clone(), self.storage.load_config()?)
+                .with_access(self.access.clone()),
+        );
+        self.grant_session_to(&keeper, vault, Uuid::new_v4())?;
+        *keeper
+            .access_id
             .lock()
-            .is_ok_and(|mut session| session.take().is_some())
+            .map_err(|_| AppError::StateUnavailable)? = None;
+        Ok(keeper)
+    }
+    pub(crate) fn grant_session_to(
+        &self,
+        target: &Self,
+        vault: Uuid,
+        id: Uuid,
+    ) -> Result<(), AppError> {
+        let source = self
+            .session
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)?;
+        let source = source
+            .as_ref()
+            .filter(|s| s.record.id == vault)
+            .ok_or(AppError::Locked)?;
+        target.lock();
+        *target
+            .session
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)? = Some(Session {
+            record: source.record.clone(),
+            vault: source.vault.approved_session_copy(),
+        });
+        *target
+            .access_id
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)? = Some(id);
+        target.touch();
+        Ok(())
+    }
+
+    pub fn copy_to_clipboard(&self, entry_id: Uuid, field_id: Uuid) -> Result<(), AppError> {
+        let seconds = self
+            .config
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)?
+            .settings
+            .clipboard_clear_seconds;
+        let mut lease = self
+            .clipboard
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)?;
+        let value = Zeroizing::new(self.field_value(entry_id, field_id)?);
+        lease.take();
+        *lease = Some(
+            crate::clipboard::ClipboardLease::copy(&value, seconds)
+                .map_err(|_| AppError::ClipboardUnavailable)?,
+        );
+        Ok(())
     }
 
     fn stop_ssh_sessions(&self) {
@@ -182,7 +357,7 @@ impl AppState {
             .lock()
             .map_err(|_| AppError::StateUnavailable)?
             .as_ref()
-            .map(|session| VaultView::from_data(session.vault.vault_id(), session.vault.data()));
+            .map(|session| VaultView::from_unlocked(&session.vault));
         Ok(Bootstrap {
             vaults: config.vaults.iter().map(VaultSummary::from).collect(),
             settings: config.settings.clone(),
@@ -233,11 +408,15 @@ impl AppState {
         }
         drop(config);
 
-        let view = VaultView::from_data(id, vault.data());
+        let view = VaultView::from_unlocked(&vault);
         *self
             .session
             .lock()
             .map_err(|_| AppError::StateUnavailable)? = Some(Session { record, vault });
+        *self
+            .access_id
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)? = None;
         Ok(view)
     }
 
@@ -258,11 +437,15 @@ impl AppState {
             return Err(AppError::VaultIdMismatch);
         }
         let vault = envelope.unlock(password)?;
-        let view = VaultView::from_data(vault_id, vault.data());
+        let view = VaultView::from_unlocked(&vault);
         *self
             .session
             .lock()
             .map_err(|_| AppError::StateUnavailable)? = Some(Session { record, vault });
+        *self
+            .access_id
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)? = None;
         Ok(view)
     }
 
@@ -343,7 +526,7 @@ impl AppState {
         *pending = None;
         drop(session);
         drop(pending);
-        self.stop_ssh_sessions();
+        self.lock();
         Ok(())
     }
 
@@ -427,7 +610,7 @@ impl AppState {
             .ok_or(AppError::InvalidBiometricRequest)?;
         let (record, envelope) = self.biometric_envelope(request.vault_id)?;
         let vault = envelope.unlock_biometric(credential)?;
-        let view = VaultView::from_data(vault_id, vault.data());
+        let view = VaultView::from_unlocked(&vault);
         *self
             .session
             .lock()
@@ -487,12 +670,82 @@ impl AppState {
         self.storage
             .write_vault(&session.record, &next_envelope.to_bytes()?)?;
         session.vault.commit(next_data, next_envelope);
-        Ok(VaultView::from_data(
-            session.vault.vault_id(),
-            session.vault.data(),
-        ))
+        Ok(VaultView::from_unlocked(&session.vault))
     }
 
+    pub(crate) fn read_ssh_credential(
+        &self,
+        vault_id: Uuid,
+        entry_id: Uuid,
+        field_id: Uuid,
+    ) -> Result<serde_json::Value, AppError> {
+        let session = self
+            .session
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)?;
+        let current = session
+            .as_ref()
+            .filter(|s| s.record.id == vault_id)
+            .ok_or(AppError::Locked)?;
+        let data = current.vault.data();
+        let field = data
+            .field(entry_id, field_id)
+            .ok_or(crate::core::ModelError::FieldNotFound)?;
+        let connection = field
+            .ssh
+            .as_ref()
+            .filter(|_| field.kind == FieldKind::Ssh)
+            .ok_or(AppError::InvalidSshField)?;
+        let key = data
+            .ssh_keys
+            .iter()
+            .find(|k| k.id == connection.key_id)
+            .ok_or(crate::core::ModelError::SshKeyNotFound)?;
+        Ok(
+            serde_json::json!({"entry_id":entry_id,"id":field_id,"kind":"ssh","connection":connection,"key":key}),
+        )
+    }
+    pub(crate) fn read_fields(
+        &self,
+        vault_id: Uuid,
+        fields: &[(Uuid, Uuid)],
+    ) -> Result<serde_json::Value, AppError> {
+        if fields.is_empty() || fields.len() > 128 {
+            return Err(crate::core::ModelError::FieldNotFound.into());
+        }
+        let session = self
+            .session
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)?;
+        let current = session
+            .as_ref()
+            .filter(|s| s.record.id == vault_id)
+            .ok_or(AppError::Locked)?;
+        let data = current.vault.data();
+        // Validate the complete request before copying any sensitive value.
+        let resolved: Vec<_> = fields
+            .iter()
+            .map(|(entry, field)| {
+                data.field(*entry, *field)
+                    .ok_or(crate::core::ModelError::FieldNotFound)
+            })
+            .collect::<Result<_, _>>()?;
+        let values = fields
+            .iter()
+            .zip(resolved)
+            .map(|((entry_id, _), field)| {
+                let mut row =
+                    serde_json::json!({"entry_id":entry_id,"id":field.id,"kind":field.kind});
+                row["value"] = if field.kind == FieldKind::Ssh {
+                    serde_json::to_value(&field.ssh).unwrap_or_default()
+                } else {
+                    serde_json::Value::String(field.value.clone())
+                };
+                row
+            })
+            .collect();
+        Ok(serde_json::Value::Array(values))
+    }
     pub fn field_value(&self, entry_id: Uuid, field_id: Uuid) -> Result<String, AppError> {
         self.session
             .lock()
@@ -507,22 +760,40 @@ impl AppState {
     }
 
     pub fn open_url(&self, entry_id: Uuid, field_id: Uuid) -> Result<String, AppError> {
-        let url = self
+        self.dispatch_url(entry_id, field_id, |url| Ok(url.to_owned()))
+    }
+
+    pub fn launch_url(&self, entry_id: Uuid, field_id: Uuid) -> Result<(), AppError> {
+        self.dispatch_url(entry_id, field_id, |url| {
+            crate::clipboard::ClipboardLease::open_url(url)
+                .map_err(|_| AppError::UrlLaunchFailed)?;
+            Ok(())
+        })
+    }
+
+    fn dispatch_url<T>(
+        &self,
+        entry_id: Uuid,
+        field_id: Uuid,
+        launch: impl FnOnce(&str) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let session = self
             .session
             .lock()
-            .map_err(|_| AppError::StateUnavailable)?
+            .map_err(|_| AppError::StateUnavailable)?;
+        let url = session
             .as_ref()
             .ok_or(AppError::Locked)?
             .vault
             .data()
             .field(entry_id, field_id)
             .filter(|field| field.kind == FieldKind::Url)
-            .map(|field| field.value.trim().to_owned())
+            .map(|field| field.value.trim())
             .ok_or(AppError::InvalidUrl)?;
-        if !valid_external_url(&url) {
+        if !valid_external_url(url) {
             return Err(AppError::InvalidUrl);
         }
-        Ok(url)
+        launch(url)
     }
 
     pub fn connect_ssh(
@@ -531,11 +802,11 @@ impl AppState {
         field_id: Uuid,
         passphrase: Option<&str>,
     ) -> Result<(), AppError> {
-        let (connection, private_key, key_name) = self.ssh_connection(entry_id, field_id)?;
         let mut active = self
             .active_ssh
             .lock()
             .map_err(|_| AppError::StateUnavailable)?;
+        let (connection, private_key, key_name) = self.ssh_connection(entry_id, field_id)?;
         active.retain(|_, session| !session.agent.is_finished());
         if active.contains_key(&(entry_id, field_id)) {
             return Err(AppError::SshSessionActive);
@@ -578,6 +849,49 @@ impl AppState {
         Ok(())
     }
 
+    pub fn prepare_ssh(
+        &self,
+        entry_id: Uuid,
+        field_id: Uuid,
+        passphrase: Option<&str>,
+    ) -> Result<serde_json::Value, AppError> {
+        let mut active = self
+            .active_ssh
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)?;
+        let (connection, key, name) = self.ssh_connection(entry_id, field_id)?;
+        active.retain(|_, session| !session.agent.is_finished());
+        if active.contains_key(&(entry_id, field_id)) {
+            return Err(AppError::SshSessionActive);
+        }
+        let agent = EphemeralAgent::start(unlock_ssh_private_key(&key, passphrase)?, name)?;
+        let args: Vec<_> = crate::ssh_session::ssh_arguments(
+            agent.socket_path(),
+            agent.identity_path(),
+            &connection.user,
+            &connection.address,
+            connection.port,
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+        let id = Uuid::new_v4();
+        active.insert((entry_id, field_id), ActiveSshSession { id, agent });
+        self.touch();
+        Ok(
+            serde_json::json!({"lease_id":id,"program":crate::platform::ssh_program(),"args":args,"expires_in":300}),
+        )
+    }
+
+    pub fn finish_ssh(&self, id: Uuid) -> Result<(), AppError> {
+        let mut active = self
+            .active_ssh
+            .lock()
+            .map_err(|_| AppError::StateUnavailable)?;
+        active.retain(|_, session| session.id != id);
+        Ok(())
+    }
+
     fn ssh_connection(
         &self,
         entry_id: Uuid,
@@ -614,6 +928,25 @@ impl AppState {
             config.settings = previous;
             return Err(error.into());
         }
+        Ok(())
+    }
+
+    pub fn patch_security_settings(
+        &self,
+        auto_lock_seconds: Option<u64>,
+        clipboard_clear_seconds: Option<u64>,
+    ) -> Result<(), AppError> {
+        let mut config = self.config.lock().map_err(|_| AppError::StateUnavailable)?;
+        let mut next = config.clone();
+        if let Some(seconds) = auto_lock_seconds {
+            next.settings.auto_lock_seconds = seconds;
+        }
+        if let Some(seconds) = clipboard_clear_seconds {
+            next.settings.clipboard_clear_seconds = seconds;
+        }
+        next.settings.validate()?;
+        self.storage.save_config(&next)?;
+        *config = next;
         Ok(())
     }
 }
@@ -669,7 +1002,55 @@ fn valid_external_url(url: &str) -> bool {
         return false;
     };
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
-    !authority.is_empty() && !url.chars().any(char::is_whitespace)
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+        || authority.matches('@').count() > 1
+    {
+        return false;
+    }
+    let bytes = url.as_bytes();
+    if bytes.iter().enumerate().any(|(i, b)| {
+        *b == b'%'
+            && (bytes.get(i + 1).is_none_or(|c| !c.is_ascii_hexdigit())
+                || bytes.get(i + 2).is_none_or(|c| !c.is_ascii_hexdigit()))
+    }) {
+        return false;
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let (host, port) = if let Some(ip) = host_port.strip_prefix('[') {
+        let Some((ip, tail)) = ip.split_once(']') else {
+            return false;
+        };
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        (
+            ip,
+            if tail.is_empty() {
+                None
+            } else {
+                let Some(port) = tail.strip_prefix(':') else {
+                    return false;
+                };
+                Some(port)
+            },
+        )
+    } else {
+        let (host, port) = host_port
+            .split_once(':')
+            .map_or((host_port, None), |(h, p)| (h, Some(p)));
+        if !host.trim_end_matches('.').split('.').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.chars().all(|c| c.is_alphanumeric() || c == '-')
+        }) {
+            return false;
+        }
+        (host, port)
+    };
+    !host.is_empty() && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n > 0))
 }
 
 #[cfg(test)]
@@ -697,6 +1078,30 @@ mod tests {
             .checked_sub(Duration::from_secs(301))
             .unwrap();
         assert!(state.expire_if_idle());
+        assert!(state.bootstrap().unwrap().current.is_none());
+    }
+
+    #[test]
+    fn passive_refresh_does_not_renew_activity_and_expiry_is_checked_before_commands() {
+        let directory = tempdir().unwrap();
+        let state = AppState::new(
+            AppStorage::new(directory.path(), directory.path()).unwrap(),
+            AppConfig::default(),
+        );
+        state.create_vault("Idle", b"password123").unwrap();
+        state.patch_security_settings(Some(60), Some(5)).unwrap();
+        *state.last_activity.lock().unwrap() =
+            Instant::now().checked_sub(Duration::from_secs(59)).unwrap();
+        let before = *state.last_activity.lock().unwrap();
+        state.refresh_current().unwrap();
+        state.bootstrap().unwrap();
+        assert_eq!(*state.last_activity.lock().unwrap(), before);
+        state.touch();
+        state.refresh_current().unwrap();
+        assert!(state.bootstrap().unwrap().current.is_some());
+        *state.last_activity.lock().unwrap() =
+            Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
+        state.refresh_current().unwrap();
         assert!(state.bootstrap().unwrap().current.is_none());
     }
 
@@ -750,6 +1155,63 @@ mod tests {
         assert!(!valid_external_url("javascript:alert(1)"));
         assert!(!valid_external_url("https:///missing-host"));
         assert!(!valid_external_url("https://example.com/bad path"));
+        assert!(valid_external_url("https://[::1]:8080/path?q=%20"));
+        for invalid in [
+            "https://?token=x",
+            "http://host:0",
+            "http://host:bad",
+            "https://[bad]",
+            "https://host/%ZZ",
+            "https://host/\u{1b}",
+            "https://bad..host",
+        ] {
+            assert!(!valid_external_url(invalid));
+        }
+    }
+
+    #[test]
+    fn url_dispatch_revalidates_masked_fields_and_redacts_launch_errors() {
+        let directory = tempdir().unwrap();
+        let state = AppState::new(
+            AppStorage::new(directory.path(), directory.path()).unwrap(),
+            AppConfig::default(),
+        );
+        state.create_vault("URLs", b"password123").unwrap();
+        let entry = state
+            .mutate(|data| {
+                data.add_entry(
+                    None,
+                    "Fixture",
+                    vec![FieldInput {
+                        id: None,
+                        label: "URL".into(),
+                        value: "https://example.test/private?token=synthetic".into(),
+                        kind: FieldKind::Url,
+                        masked: true,
+                        ssh: None,
+                        tags: None,
+                    }],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let entry = &entry.nodes[0];
+        let json = serde_json::to_value(entry).unwrap();
+        let id = Uuid::parse_str(json["id"].as_str().unwrap()).unwrap();
+        let field = Uuid::parse_str(json["fields"][0]["id"].as_str().unwrap()).unwrap();
+        let result = state.dispatch_url(id, field, |url| {
+            assert!(url.starts_with("https://"));
+            Err::<(), _>(AppError::UrlLaunchFailed)
+        });
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "default browser could not be opened"
+        );
+        state.lock();
+        assert!(matches!(
+            state.dispatch_url::<()>(id, field, |_| panic!("must not launch")),
+            Err(AppError::Locked)
+        ));
     }
 
     #[test]

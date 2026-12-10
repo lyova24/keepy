@@ -27,7 +27,9 @@ import Foundation
                 attempts=$((attempts + 1))
             done
             printf '%s\\n' '\(secret)' 'KEEPY_DIAG service_protocol_io \(secret)' 'KEEPY_DIAG service_protocol_io 32' >&2
-            printf '%s\\n' '{"id":1,"error":"\(secret)","error_code":"validation_failed"}'
+            printf '%s\\n' '{"id":1,"error":"\(secret)","error_code":"validation_failed","service_event":"service_startup_config","os_code":99}'
+            IFS= read -r request
+            printf '%s\\n' '{"id":2,"error":"\(secret)","error_code":"service_unavailable","service_event":"service_startup_config","os_code":13}'
             exit 7
             """.write(to: fakeCore, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeCore.path)
@@ -49,6 +51,12 @@ import Foundation
         } catch {
             precondition(error.localizedDescription == secret, "UI errors retain their existing message")
         }
+        do {
+            _ = try await core.request("bootstrap")
+            preconditionFailure("The synthetic broker must report unavailable service")
+        } catch let error as CoreError {
+            precondition(error.serviceUnavailable && error.code == .serviceUnavailable)
+        }
         journal.record(.app, .operationFailed, operation: secret)
         var rows: [[String: Any]] = []
         for _ in 0..<40 {
@@ -69,6 +77,9 @@ import Foundation
         precondition(rows.contains { $0["event"] as? String == "request_rejected" && $0["code"] as? String == "validation_failed" })
         precondition(rows.contains { $0["event"] as? String == "core_exited" && $0["number"] as? Int == 7 })
         precondition(rows.filter { $0["event"] as? String == "service_protocol_io" }.count == 1)
+        let brokerEvents = rows.filter { $0["event"] as? String == "service_startup_config" }
+        precondition(brokerEvents.count == 1 && brokerEvents.first?["number"] as? Int == 13,
+                     "A broker startup event must accompany an unavailable-service response")
 
         let rotating = AppDiagnostics(directory: root.appendingPathComponent("rotation"), maxBytes: 512)
         for number in 0..<40 { rotating.record(.app, .operationFailed, number: number) }

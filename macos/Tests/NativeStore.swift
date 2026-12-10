@@ -89,8 +89,9 @@ import AppKit
         await verifyComputerLock(store)
         store.fail(CoreError(message: "SSH key is still used by: Build service"))
         precondition(store.serviceAvailable && store.vault?.id == vaultId, "A command error must keep the active vault available")
+        store.showingAgentAccess = true
         store.fail(CoreError(message: "The vault service disconnected.", serviceUnavailable: true))
-        precondition(store.ready && !store.serviceAvailable && store.vault == nil,
+        precondition(store.ready && !store.serviceAvailable && store.vault == nil && !store.showingAgentAccess,
                      "A service failure must lock the work area and expose the restart page")
         await store.shutdown()
         print("Native store passed: tag editing, filter cleanup, clipboard ownership, lock cleanup, and late-response protection.")

@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
@@ -13,7 +13,7 @@ const CONFIG_VERSION: u16 = 1;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const MAX_VAULT_BYTES: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub autostart: bool,
@@ -144,9 +144,14 @@ pub enum StorageError {
 }
 
 impl AppStorage {
+    pub(crate) fn root(&self) -> &Path {
+        self.config_file.parent().expect("config has parent")
+    }
+
     pub fn discover() -> Result<Self, StorageError> {
         let base = BaseDirs::new().ok_or(StorageError::NoHomeDirectory)?;
         let storage = Self::discover_in(base.data_local_dir())?;
+        #[cfg(target_os = "macos")]
         migrate_identity_artifacts(&base.home_dir().join("Library"))?;
         Ok(storage)
     }
@@ -175,13 +180,11 @@ impl AppStorage {
     }
 
     pub fn lock_instance(&self) -> Result<File, StorageError> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let file = OpenOptions::new()
+        let file = crate::platform::private_options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
             .open(self.config_file.with_file_name(".instance.lock"))
             .map_err(StorageError::Write)?;
         file.try_lock().map_err(|_| StorageError::AlreadyRunning)?;
@@ -226,15 +229,13 @@ impl AppStorage {
 }
 
 fn migrate_directories(parent: &Path) -> Result<(), StorageError> {
-    use std::os::unix::fs::OpenOptionsExt;
     fs::create_dir_all(parent).map_err(StorageError::CreateDirectory)?;
     // Keep this lock inode stable; removing it could let two migrators proceed.
-    let guard = OpenOptions::new()
+    let guard = crate::platform::private_options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
         .open(parent.join(".Keepy-migration.lock"))
         .map_err(StorageError::Migration)?;
     guard.try_lock().map_err(|_| StorageError::AlreadyRunning)?;
@@ -290,6 +291,7 @@ fn migrate_directories(parent: &Path) -> Result<(), StorageError> {
         }
         // Same-parent rename is atomic and retains every file and its permissions.
         fs::rename(source, destination).map_err(StorageError::Migration)?;
+        #[cfg(unix)]
         File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(StorageError::Migration)?;
@@ -305,15 +307,14 @@ fn path_exists(path: &Path) -> Result<bool, StorageError> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn migrate_identity_artifacts(library: &Path) -> Result<(), StorageError> {
-    use std::os::unix::fs::OpenOptionsExt;
     let support = library.join("Application Support");
-    let guard = OpenOptions::new()
+    let guard = crate::platform::private_options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
         .open(support.join(".Keepy-migration.lock"))
         .map_err(StorageError::Migration)?;
     guard.try_lock().map_err(|_| StorageError::AlreadyRunning)?;
@@ -393,14 +394,7 @@ fn validate_record(record: &VaultRecord) -> Result<(), StorageError> {
 }
 
 fn create_private_dir(path: &Path) -> Result<(), StorageError> {
-    fs::create_dir_all(path).map_err(StorageError::CreateDirectory)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .map_err(StorageError::CreateDirectory)?;
-    }
-    Ok(())
+    crate::platform::private_dir(path).map_err(StorageError::CreateDirectory)
 }
 
 fn read_limited(path: &Path, max_bytes: u64) -> Result<Vec<u8>, StorageError> {
@@ -424,7 +418,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     let temporary = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
 
     let result = (|| {
-        let mut options = OpenOptions::new();
+        let mut options = crate::platform::private_options();
         options.write(true).create_new(true);
         #[cfg(unix)]
         {
@@ -435,6 +429,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
         file.write_all(bytes).map_err(StorageError::Write)?;
         file.sync_all().map_err(StorageError::Write)?;
         fs::rename(&temporary, path).map_err(StorageError::Write)?;
+        #[cfg(unix)]
         File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(StorageError::Write)?;
@@ -454,6 +449,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn old_system_identity_paths_migrate_without_overwriting_new_preferences() {
         let directory = tempdir().unwrap();
         let library = directory.path();
@@ -510,6 +506,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn migration_preserves_bytes_settings_permissions_and_backup_tree() {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempdir().unwrap();
@@ -592,6 +589,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn migration_never_overwrites_existing_data_or_symlinks() {
         let directory = tempdir().unwrap();
         let (old, record, bytes) = legacy_fixture(directory.path());

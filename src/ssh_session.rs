@@ -1,12 +1,8 @@
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs,
     io::{self, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, PermissionsExt},
-    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Arc,
@@ -27,8 +23,12 @@ use ssh_agent_lib::{
     proto::{Identity, SignRequest},
 };
 use ssh_key::{Algorithm, PrivateKey, Signature, private::KeypairData, public::PublicKey};
+#[cfg(unix)]
+use std::ffi::OsStr;
 use thiserror::Error;
-use tokio::{net::UnixListener, runtime::Builder, sync::watch, time::sleep};
+#[cfg(unix)]
+use tokio::net::UnixListener;
+use tokio::{runtime::Builder, sync::watch, time::sleep};
 use uuid::Uuid;
 
 const AGENT_LIFETIME: Duration = Duration::from_secs(5 * 60);
@@ -160,39 +160,41 @@ impl EphemeralAgent {
             .to_openssh()
             .map_err(|_| SshSessionError::AgentStart)?;
         let root = runtime_root.join("Keepy");
-        fs::create_dir_all(&root).map_err(|_| SshSessionError::RuntimeDirectory)?;
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
-            .map_err(|_| SshSessionError::RuntimeDirectory)?;
+        crate::platform::private_dir(&root).map_err(|_| SshSessionError::RuntimeDirectory)?;
         let session_id = Uuid::new_v4();
+        #[cfg(unix)]
         let mut session_dir = root.join(format!("connection-{session_id}"));
+        #[cfg(windows)]
+        let session_dir = root.join(format!("connection-{session_id}"));
         // Darwin's sockaddr_un has 104 bytes including the trailing NUL.
         // TMPDIR can already consume most of that budget. Keep the fallback
         // short (do not canonicalize /tmp) and private from creation onward.
-        if session_dir.join("agent.sock").as_os_str().as_bytes().len() >= 104 {
+        #[cfg(unix)]
+        if session_dir
+            .join("agent.sock")
+            .as_os_str()
+            .as_encoded_bytes()
+            .len()
+            >= 104
+        {
             session_dir = Path::new("/tmp").join(format!("keepy-{session_id}"));
         }
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&session_dir)
+        crate::platform::private_dir(&session_dir)
             .map_err(|_| SshSessionError::RuntimeDirectory)?;
+        #[cfg(unix)]
         let socket_path = session_dir.join("agent.sock");
+        #[cfg(windows)]
+        let socket_path = PathBuf::from(format!(r"\\.\pipe\keepy-ssh-{session_id}"));
         let identity_path = session_dir.join("identity.pub");
-        if fs::write(&identity_path, public_identity).is_err()
-            || fs::set_permissions(&identity_path, fs::Permissions::from_mode(0o600)).is_err()
-        {
-            cleanup_session(&socket_path, &identity_path, &session_dir);
-            return Err(SshSessionError::AgentStart);
-        }
-        let Ok(listener) = std::os::unix::net::UnixListener::bind(&socket_path) else {
-            cleanup_session(&socket_path, &identity_path, &session_dir);
-            return Err(SshSessionError::AgentStart);
-        };
-        if listener.set_nonblocking(true).is_err()
-            || fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600)).is_err()
-        {
-            cleanup_session(&socket_path, &identity_path, &session_dir);
-            return Err(SshSessionError::AgentStart);
-        }
+        let mut identity = crate::platform::private_options()
+            .write(true)
+            .create_new(true)
+            .open(&identity_path)
+            .map_err(|_| SshSessionError::AgentStart)?;
+        identity
+            .write_all(public_identity.as_bytes())
+            .map_err(|_| SshSessionError::AgentStart)?;
+        drop(identity);
 
         let public_key = private_key.public_key().clone();
         let agent = SingleKeyAgent {
@@ -204,17 +206,21 @@ impl EphemeralAgent {
         let cleanup_socket = socket_path.clone();
         let cleanup_identity = identity_path.clone();
         let cleanup_dir = session_dir.clone();
+        let (ready, started) = std::sync::mpsc::sync_channel(1);
         let Ok(agent_thread) = thread::Builder::new()
             .name("keepy-ssh-agent".to_owned())
             .spawn(move || {
                 if let Ok(runtime) = Builder::new_current_thread().enable_all().build() {
-                    runtime.block_on(async move {
-                        if let Ok(listener) = UnixListener::from_std(listener) {
+                    runtime.block_on(async {
+                        if let Ok(listener) = bind_agent(&cleanup_socket) {
+                            let _ = ready.send(true);
                             tokio::select! {
                                 _ = listen(listener, agent) => {}
                                 _ = cancelled.changed() => {}
                                 () = sleep(lifetime) => {}
                             }
+                        } else {
+                            let _ = ready.send(false);
                         }
                     });
                 }
@@ -225,6 +231,14 @@ impl EphemeralAgent {
             return Err(SshSessionError::AgentStart);
         };
 
+        if !started
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or(false)
+        {
+            let _ = cancel.send(true);
+            let _ = agent_thread.join();
+            return Err(SshSessionError::AgentStart);
+        }
         Ok(Self {
             socket_path,
             identity_path,
@@ -263,6 +277,42 @@ impl EphemeralAgent {
     }
 }
 
+#[cfg(unix)]
+fn bind_agent(path: &Path) -> io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+#[cfg(windows)]
+#[derive(Debug)]
+struct WindowsAgentListener(interprocess::local_socket::tokio::Listener);
+#[cfg(windows)]
+#[ssh_agent_lib::async_trait]
+impl ssh_agent_lib::agent::ListeningSocket for WindowsAgentListener {
+    type Stream = interprocess::local_socket::tokio::Stream;
+    async fn accept(&mut self) -> io::Result<Self::Stream> {
+        use interprocess::local_socket::tokio::prelude::*;
+        self.0.accept().await
+    }
+}
+#[cfg(windows)]
+impl ssh_agent_lib::agent::Agent<WindowsAgentListener> for SingleKeyAgent {
+    fn new_session(&mut self, _socket: &interprocess::local_socket::tokio::Stream) -> impl Session {
+        self.clone()
+    }
+}
+#[cfg(windows)]
+fn bind_agent(path: &Path) -> io::Result<WindowsAgentListener> {
+    let name = path
+        .to_str()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .trim_start_matches(r"\\.\pipe\");
+    Ok(WindowsAgentListener(
+        crate::platform::pipe_options(name)?.create_tokio()?,
+    ))
+}
+
 fn cleanup_session(socket_path: &Path, identity_path: &Path, session_dir: &Path) {
     let _ = fs::remove_file(socket_path);
     let _ = fs::remove_file(identity_path);
@@ -290,7 +340,7 @@ struct CommandSpec {
 
 impl TerminalLauncher {
     pub fn detect() -> Result<Self, SshSessionError> {
-        if executable(Path::new("/usr/bin/open")) {
+        if cfg!(target_os = "macos") && executable(Path::new("/usr/bin/open")) {
             Ok(Self {
                 program: PathBuf::from("/usr/bin/open"),
             })
@@ -318,15 +368,25 @@ impl TerminalLauncher {
         executable: &Path,
         arguments: &[OsString],
     ) -> Result<CommandSpec, SshSessionError> {
-        mac_terminal_command(&self.program, executable, arguments)
+        #[cfg(unix)]
+        {
+            mac_terminal_command(&self.program, executable, arguments)
+        }
+        #[cfg(windows)]
+        {
+            let _ = (&self.program, executable, arguments);
+            Err(SshSessionError::TerminalUnavailable)
+        }
     }
 }
 
+#[cfg(unix)]
 fn mac_terminal_command(
     program: &Path,
     executable: &Path,
     arguments: &[OsString],
 ) -> Result<CommandSpec, SshSessionError> {
+    use std::os::unix::fs::PermissionsExt;
     let session_dir = arguments
         .get(1)
         .map(PathBuf::from)
@@ -355,6 +415,7 @@ fn mac_terminal_command(
     })
 }
 
+#[cfg(unix)]
 fn shell_quote(value: &OsStr) -> String {
     let value = value.to_string_lossy();
     format!("'{}'", value.replace('\'', "'\\''"))
@@ -371,11 +432,20 @@ fn spawn_command(spec: CommandSpec) -> Result<Child, SshSessionError> {
 }
 
 fn executable(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    path.metadata().is_ok_and(|metadata| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(windows)]
+        {
+            metadata.is_file()
+        }
+    })
 }
 
-fn ssh_arguments(
+pub(crate) fn ssh_arguments(
     socket_path: &Path,
     identity_path: &Path,
     user: &str,
@@ -465,12 +535,10 @@ fn parse_helper_request(mut arguments: impl Iterator<Item = OsString>) -> Option
 struct HelperCompletion(PathBuf);
 impl Drop for HelperCompletion {
     fn drop(&mut self) {
-        use std::os::unix::fs::OpenOptionsExt;
         if let Some(parent) = self.0.parent() {
-            let _ = fs::OpenOptions::new()
+            let _ = crate::platform::private_options()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
                 .open(parent.join("finished"));
         }
     }
@@ -479,8 +547,8 @@ impl Drop for HelperCompletion {
 pub fn run_terminal_helper_if_requested() -> Option<i32> {
     let request = parse_helper_request(env::args_os())?;
     let completion = HelperCompletion(request.socket_path.clone());
-    let ssh = Path::new("/usr/bin/ssh");
-    if !executable(ssh) {
+    let ssh = crate::platform::ssh_program();
+    if !executable(&ssh) {
         eprintln!("Keepy: the system ssh executable was not found.");
         pause_after_failure();
         return Some(127);
@@ -542,9 +610,10 @@ pub fn monitor_terminal(
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use ssh_key::{Algorithm, private::PrivateKey, rand_core::OsRng};
+    use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
     use super::*;
@@ -642,7 +711,7 @@ mod tests {
         let agent = EphemeralAgent::start_for_test(&runtime_root, key).unwrap();
         let socket = agent.socket_path().to_owned();
         let identity = agent.identity_path().to_owned();
-        assert!(socket.as_os_str().as_bytes().len() < 104);
+        assert!(socket.as_os_str().as_encoded_bytes().len() < 104);
         assert_eq!(
             socket.metadata().unwrap().permissions().mode() & 0o777,
             0o600
