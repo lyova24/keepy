@@ -8,7 +8,7 @@
 
 A native macOS application for local, encrypted credential collections.
 Formerly bunch-of-keys; existing vaults migrate automatically to Keepy.
-Current version: **2.3.23**. Requires **macOS 14 Sonoma or later**.
+Requires **macOS 14 Sonoma or later**. [Latest release](https://github.com/lyova24/keepy/releases/latest).
 
 The interface uses SwiftUI and AppKit: a standard Mac window, a compact tree with
 keyboard navigation and drag-and-drop, native menus, file panels, and Settings.
@@ -17,7 +17,7 @@ across the entire window on macOS 26 and later.
 System, Light, and Dark appearance remain available on every supported Mac.
 
 There is no cloud sync, telemetry, account requirement, or password recovery.
-Linux and Windows are no longer supported.
+The macOS app includes `keepy-cli`. [Build the CLI](docs/CLI.md) from source on Linux and Windows.
 
 ## Features
 
