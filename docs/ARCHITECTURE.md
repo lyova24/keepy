@@ -60,8 +60,11 @@ server or unlock socket exists. See [Touch ID](TOUCH_ID.md) for the complete des
 signing constraints, and hardware verification procedure.
 
 A backend watchdog enforces inactivity independently of the native UI's polling.
-Local AppKit input updates activity. NSWorkspace sleep, display-sleep and session
-notifications, plus the distributed screen-lock notification, trigger locking.
+Local AppKit input updates activity. The UI observes the distributed macOS
+screen-lock notification and locks the vault when the persisted
+`lock_on_computer_lock` preference is enabled. The preference defaults to enabled
+when absent in an existing registry. Display sleep leaves inactivity enforcement
+to the backend.
 The app remains available in the menu bar after closing the main window. Quit
 first requests a lock, then closes the pipe and waits for graceful service exit.
 

@@ -238,8 +238,12 @@ an opaque window. Native system controls retain their macOS styling.
 
 Set inactivity locking between 1 minute and 24 hours, and clipboard clearing
 between 5 seconds and 1 hour. Clearing applies only while the clipboard still
-belongs to the app; copying unrelated content prevents its removal. The vault
-also locks when the Mac or display sleeps or the login session becomes inactive.
+belongs to the app. Copying unrelated content prevents its removal. Under
+**Settings → General → Security**, **Lock vault when the computer locks** is on
+by default and locks the vault immediately when macOS locks the screen. Display
+sleep alone follows the inactivity timer. Turning off the setting leaves the
+inactivity timer and manual locking active. Unlocking your Mac leaves the vault
+locked until you unlock it in Keepy.
 Shift-Command-L locks immediately. Closing the window keeps the app in the menu
 bar. The menu bar offers Open, Lock, Settings and Quit; quitting locks first.
 Press **Command-F8** from any app to open this menu, then use the arrow

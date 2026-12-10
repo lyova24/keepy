@@ -86,6 +86,7 @@ import AppKit
         let originalUnlocked = await store.authenticate(password: "synthetic-test-password")
         precondition(originalUnlocked && store.vault!.id == vaultId && !store.isFiltering, "Switching vaults clears temporary search and tag filters")
         precondition(Set(store.vault!.node(entryId)!.tags) == Set(originalTags))
+        await verifyComputerLock(store)
         store.fail(CoreError(message: "SSH key is still used by: Build service"))
         precondition(store.serviceAvailable && store.vault?.id == vaultId, "A command error must keep the active vault available")
         store.fail(CoreError(message: "The vault service disconnected.", serviceUnavailable: true))
@@ -93,5 +94,43 @@ import AppKit
                      "A service failure must lock the work area and expose the restart page")
         await store.shutdown()
         print("Native store passed: tag editing, filter cleanup, clipboard ownership, lock cleanup, and late-response protection.")
+    }
+
+    private static func verifyComputerLock(_ store: AppStore) async {
+        let center = NotificationCenter()
+        let observer = store.observeComputerLock(on: center)
+        defer { center.removeObserver(observer) }
+        let locked = Notification.Name("com.apple.screenIsLocked")
+        let unlocked = Notification.Name("com.apple.screenIsUnlocked")
+
+        var preferences = store.settings
+        preferences.autoLockSeconds = 4 * 60 * 60
+        preferences.lockOnComputerLock = false
+        let disabled = await store.saveSettings(preferences)
+        precondition(disabled && !store.settings.lockOnComputerLock)
+        center.post(name: locked, object: nil)
+        await store.refresh()
+        precondition(store.vault != nil, "A computer lock must honor the disabled preference")
+        store.lock()
+        await store.refresh()
+        precondition(store.vault == nil, "Manual locking must work with computer locking disabled")
+        let firstUnlock = await store.authenticate(password: "synthetic-test-password")
+        precondition(firstUnlock)
+
+        preferences.lockOnComputerLock = true
+        let enabled = await store.saveSettings(preferences)
+        precondition(enabled && store.settings.lockOnComputerLock)
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        await store.refresh()
+        precondition(store.vault != nil, "Display sleep must not override a four-hour inactivity timeout")
+        center.post(name: locked, object: nil)
+        precondition(store.vault == nil, "The screen lock notification must immediately hide the vault")
+        await store.refresh()
+        center.post(name: unlocked, object: nil)
+        await store.refresh()
+        precondition(store.vault == nil, "Unlocking the computer must not unlock the vault")
+        let finalUnlock = await store.authenticate(password: "synthetic-test-password")
+        precondition(finalUnlock)
+        print("Native computer lock passed: settings, notification routing, display sleep, and manual locking.")
     }
 }

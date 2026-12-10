@@ -31,9 +31,23 @@ struct VaultSummary: Codable, Identifiable, Equatable {
 struct Preferences: Codable, Equatable {
     var autostart = false
     var autoLockSeconds = 300
+    var lockOnComputerLock = true
     var clipboardClearSeconds = 30
     var appearance = "system"
     var liquidGlass = true
+}
+
+extension Preferences {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        autostart = try values.decode(Bool.self, forKey: .autostart)
+        autoLockSeconds = try values.decode(Int.self, forKey: .autoLockSeconds)
+        lockOnComputerLock = try values.decodeIfPresent(Bool.self, forKey: .lockOnComputerLock) ?? true
+        clipboardClearSeconds = try values.decode(Int.self, forKey: .clipboardClearSeconds)
+        appearance = try values.decode(String.self, forKey: .appearance)
+        liquidGlass = try values.decode(Bool.self, forKey: .liquidGlass)
+    }
 }
 struct Bootstrap: Decodable {
     var vaults: [VaultSummary]

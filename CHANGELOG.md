@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.12 - 2026-12-10
+
+- Make immediate vault locking on computer lock configurable and keep display sleep separate from inactivity (#85).
+
 ## 2.2.11 - 2026-12-10
 
 - Add Restart Keepy to the vault service error screen.

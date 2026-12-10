@@ -16,7 +16,7 @@ use crate::{
         BiometricCredential, FieldKind, SshConnection, UnlockedVault, VaultData, VaultEnvelope,
     },
     ssh_session::{EphemeralAgent, SshSessionError, TerminalLauncher, monitor_terminal},
-    storage::{AppConfig, AppStorage, Settings, StorageError, VaultRecord},
+    storage::{AppConfig, AppStorage, Settings, SettingsUpdate, StorageError, VaultRecord},
     view::VaultView,
 };
 
@@ -605,11 +605,11 @@ impl AppState {
         ))
     }
 
-    pub fn save_settings(&self, settings: Settings) -> Result<(), AppError> {
-        settings.validate()?;
+    pub fn save_settings(&self, update: SettingsUpdate) -> Result<(), AppError> {
         let mut config = self.config.lock().map_err(|_| AppError::StateUnavailable)?;
-        let previous = config.settings.clone();
-        config.settings = settings;
+        let mut settings = config.settings.clone();
+        settings.apply(update);
+        let previous = std::mem::replace(&mut config.settings, settings);
         if let Err(error) = self.storage.save_config(&config) {
             config.settings = previous;
             return Err(error.into());
@@ -684,7 +684,9 @@ mod tests {
     fn inactivity_expires_the_session_and_activity_resets_the_deadline() {
         let directory = tempdir().unwrap();
         let storage = AppStorage::new(directory.path(), directory.path()).unwrap();
-        let state = AppState::new(storage, AppConfig::default());
+        let mut config = AppConfig::default();
+        config.settings.lock_on_computer_lock = false;
+        let state = AppState::new(storage, config);
         state.create_vault("Idle", b"test-password").unwrap();
         *state.last_activity.lock().unwrap() = Instant::now()
             .checked_sub(Duration::from_secs(301))

@@ -19,8 +19,10 @@ struct GeneralSettingsView: View {
                 }
                 Section("Security") {
                     Stepper("Lock after \(draft.autoLockSeconds / 60) minutes of inactivity", value: $draft.autoLockSeconds, in: 60...86400, step: 60)
+                    Toggle("Lock vault when the computer locks", isOn: $draft.lockOnComputerLock)
+                    Text("Locks immediately when you lock your Mac. Display sleep by itself follows the inactivity timer.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Stepper("Clear clipboard after \(draft.clipboardClearSeconds) seconds", value: $draft.clipboardClearSeconds, in: 5...3600, step: 5)
-                    Text("Vaults also lock when the Mac sleeps, the display sleeps, or your login session becomes inactive.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Menu Bar") {
                     Toggle("Show full credential names", isOn: Binding(

@@ -34,8 +34,8 @@ Linux and Windows are no longer supported.
   encrypted-key passphrase prompts, and Terminal connections through a private,
   short-lived in-memory agent. Private keys never become temporary key files.
 - YAML import through the native file picker.
-- Inactivity, sleep, display-sleep, and session locking; conditional clipboard
-  clearing; launch at login through ServiceManagement; and menu bar operation.
+- Inactivity and configurable screen locking, conditional clipboard clearing,
+  launch at login through ServiceManagement, and menu bar operation.
 - One Settings window for app preferences and unlocked-vault configuration.
 - Per-vault custom names for the seven colors, stored inside the encrypted vault.
 - Tags on groups, entries and individual fields; menu bar actions copy fields,

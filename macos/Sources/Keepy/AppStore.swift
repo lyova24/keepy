@@ -146,6 +146,14 @@ struct EditorRoute: Identifiable {
             do { _ = try await core.request("lock_vault") } catch { fail(error) }
         }
     }
+    func observeComputerLock(on center: NotificationCenter) -> NSObjectProtocol {
+        center.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.settings.lockOnComputerLock else { return }
+                self.lock()
+            }
+        }
+    }
     func fail(_ failure: Error) {
         guard serviceAvailable else { return }
         if (failure as? CoreError)?.serviceUnavailable == true {

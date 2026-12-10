@@ -77,11 +77,7 @@ import CoreServices
                 UserDefaults.standard.set(true, forKey: "compactWorkspaceLayout")
             }
         }
-        let center = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak store] _ in Task { @MainActor in store?.lock() } })
-        }
-        observers.append(DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak store] _ in Task { @MainActor in store?.lock() } })
+        observers.append(store.observeComputerLock(on: DistributedNotificationCenter.default()))
         observers.append(NotificationCenter.default.addObserver(forName: .coreStopped, object: nil, queue: .main) { [weak store] _ in
             Task { @MainActor in store?.serviceStopped() }
         })

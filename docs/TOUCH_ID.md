@@ -97,8 +97,9 @@ Touch ID hardware for each supported architecture:
 2. Lock and unlock repeatedly. Each attempt must request fresh Touch ID, preserve
    masked fields, and leave the clipboard untouched. Cancel/reject a prompt and
    unlock with the password instead.
-3. Switch vault, lock/sleep, or quit during authentication. A late reply must not
-   open a vault. Verify inactivity and display/session locks still apply.
+3. Switch vaults, lock the Mac with the screen-lock preference enabled, or quit
+   during authentication. Verify that late replies leave the vault locked and
+   the inactivity timeout still applies.
 4. Restart and update the packaged app with the same signing identity/profile;
    confirm protected retrieval still works. Verify an ad-hoc build shows the
    unavailable state and still accepts the master password.

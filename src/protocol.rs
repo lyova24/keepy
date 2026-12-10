@@ -1,7 +1,7 @@
 use crate::{
     app::AppState,
     core::{BiometricCredential, FieldInput, TagColor, import_yaml},
-    storage::Settings,
+    storage::SettingsUpdate,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -146,7 +146,7 @@ enum Command {
         key_id: Uuid,
     },
     UpdateSettings {
-        settings: Settings,
+        settings: SettingsUpdate,
     },
 }
 fn execute(state: &Arc<AppState>, command: Command) -> Result<Value, String> {

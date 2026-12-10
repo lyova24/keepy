@@ -23,6 +23,8 @@ pub struct Settings {
     pub liquid_glass: bool,
     #[serde(default = "default_auto_lock_seconds")]
     pub auto_lock_seconds: u64,
+    #[serde(default = "default_lock_on_computer_lock")]
+    pub lock_on_computer_lock: bool,
     #[serde(default = "default_clipboard_clear_seconds")]
     pub clipboard_clear_seconds: u64,
 }
@@ -34,12 +36,28 @@ impl Default for Settings {
             appearance: default_appearance(),
             liquid_glass: default_liquid_glass(),
             auto_lock_seconds: default_auto_lock_seconds(),
+            lock_on_computer_lock: default_lock_on_computer_lock(),
             clipboard_clear_seconds: default_clipboard_clear_seconds(),
         }
     }
 }
 
 impl Settings {
+    pub fn apply(&mut self, update: SettingsUpdate) {
+        self.autostart = update.autostart.unwrap_or(self.autostart);
+        if let Some(appearance) = update.appearance {
+            self.appearance = appearance;
+        }
+        self.liquid_glass = update.liquid_glass.unwrap_or(self.liquid_glass);
+        self.auto_lock_seconds = update.auto_lock_seconds.unwrap_or(self.auto_lock_seconds);
+        self.lock_on_computer_lock = update
+            .lock_on_computer_lock
+            .unwrap_or(self.lock_on_computer_lock);
+        self.clipboard_clear_seconds = update
+            .clipboard_clear_seconds
+            .unwrap_or(self.clipboard_clear_seconds);
+    }
+
     pub fn validate(&self) -> Result<(), StorageError> {
         if !["system", "light", "dark"].contains(&self.appearance.as_str())
             || !(60..=86_400).contains(&self.auto_lock_seconds)
@@ -49,6 +67,16 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+pub struct SettingsUpdate {
+    autostart: Option<bool>,
+    appearance: Option<String>,
+    liquid_glass: Option<bool>,
+    auto_lock_seconds: Option<u64>,
+    lock_on_computer_lock: Option<bool>,
+    clipboard_clear_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -332,6 +360,10 @@ fn default_liquid_glass() -> bool {
 
 fn default_auto_lock_seconds() -> u64 {
     300
+}
+
+fn default_lock_on_computer_lock() -> bool {
+    true
 }
 
 fn default_clipboard_clear_seconds() -> u64 {
@@ -651,6 +683,8 @@ mod tests {
         .unwrap();
         assert_eq!(settings.appearance, "system");
         assert!(settings.liquid_glass);
+        assert!(settings.lock_on_computer_lock);
+        assert!(Settings::default().lock_on_computer_lock);
         assert!(settings.autostart);
     }
 
