@@ -30,6 +30,10 @@ jobs:
       - name: Clipboard acceptance (Windows)
         if: runner.os == 'Windows'
         run: cargo test --locked --test clipboard_platform -- --ignored
+      - name: Windows OpenSSH acceptance
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        run: cargo test --locked --lib windows_openssh_uses_ephemeral_agent_and_public_identity -- --ignored
       - name: CLI help
         shell: bash
         run: |

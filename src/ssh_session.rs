@@ -434,11 +434,16 @@ pub(crate) fn ssh_arguments(
     address: &str,
     port: Option<u16>,
 ) -> Vec<OsString> {
+    let agent_path = socket_path.to_string_lossy();
+    // OpenSSH reparses -o values. Win32 accepts this spelling without
+    // interpreting the two leading backslashes as a single escape.
+    #[cfg(windows)]
+    let agent_path = agent_path.replace('\\', "/");
     let mut arguments = vec![
         OsString::from("-o"),
-        OsString::from(format!("IdentityAgent={}", socket_path.display())),
-        OsString::from("-o"),
-        OsString::from(format!("IdentityFile={}", identity_path.display())),
+        OsString::from(format!("IdentityAgent={agent_path}")),
+        OsString::from("-i"),
+        identity_path.as_os_str().to_owned(),
         OsString::from("-o"),
         OsString::from("IdentitiesOnly=yes"),
         OsString::from("-o"),
@@ -590,6 +595,92 @@ pub fn monitor_terminal(
         let _ = cancel.send(true);
         on_exit();
     });
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use getrandom::SysRng;
+    use ssh_key::rand_core::UnwrapErr;
+
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the Windows OpenSSH Client optional feature"]
+    fn windows_openssh_uses_ephemeral_agent_and_public_identity() {
+        let directory = tempfile::Builder::new()
+            .prefix("keepy ssh ")
+            .tempdir()
+            .unwrap();
+        let config = directory.path().join("empty config");
+        fs::write(&config, []).unwrap();
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
+        let public_key = key.public_key().clone();
+        let agent = EphemeralAgent::start_for_test(directory.path(), key).unwrap();
+        let identity_path = agent.identity_path().to_owned();
+        let ssh = crate::platform::ssh_program();
+        let resolved = Command::new(&ssh)
+            .args(["-G", "-F"])
+            .arg(config)
+            .args(ssh_arguments(
+                agent.socket_path(),
+                &identity_path,
+                "keepy-test",
+                "127.0.0.1",
+                None,
+            ))
+            .stdin(Stdio::null())
+            .output()
+            .expect("Windows OpenSSH ssh.exe must be installed");
+        assert!(
+            resolved.status.success(),
+            "ssh -G failed: {}",
+            String::from_utf8_lossy(&resolved.stderr)
+        );
+        let resolved = String::from_utf8(resolved.stdout).unwrap();
+        let agent_path = resolved
+            .lines()
+            .find_map(|line| line.strip_prefix("identityagent "))
+            .expect("ssh must retain the private agent option");
+        assert_eq!(
+            agent_path,
+            agent.socket_path().to_string_lossy().replace('\\', "/")
+        );
+        let resolved_identity = resolved
+            .lines()
+            .find_map(|line| line.strip_prefix("identityfile "))
+            .expect("ssh must retain the public identity file with spaces");
+        assert_eq!(Path::new(resolved_identity), identity_path);
+
+        let ssh_add = ssh.with_file_name("ssh-add.exe");
+        let listed = Command::new(&ssh_add)
+            .arg("-L")
+            .env("SSH_AUTH_SOCK", agent_path)
+            .stdin(Stdio::null())
+            .output()
+            .expect("Windows OpenSSH ssh-add.exe must be installed");
+        assert!(
+            listed.status.success(),
+            "ssh-add could not connect to the private agent: {}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        assert_eq!(listed.lines().count(), 1);
+        let listed_key = PublicKey::from_openssh(listed.trim()).unwrap();
+        assert_eq!(listed_key.key_data(), public_key.key_data());
+
+        agent.stop();
+        assert!(!identity_path.exists());
+        let stopped = Command::new(ssh_add)
+            .arg("-L")
+            .env("SSH_AUTH_SOCK", agent_path)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            !stopped.status.success(),
+            "the stopped private agent still responds"
+        );
+    }
 }
 
 #[cfg(all(test, unix))]

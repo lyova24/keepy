@@ -34,7 +34,7 @@ stores:
 3. Use **Connect via SSH**. Encrypted keys request a masked passphrase in-app.
 4. The app starts an owner-only one-key agent and launches the system `ssh`
    executable in the preferred terminal with direct arguments,
-   `IdentityAgent=<socket>`, `IdentityFile=<public identity>`,
+   `IdentityAgent=<socket>`, `-i <public identity>`,
    `IdentitiesOnly=yes`, and `ForwardAgent=no`.
 5. The normal OpenSSH host-key and authentication prompts remain interactive.
    If `ssh` exits with an error, the terminal keeps the original output visible

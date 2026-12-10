@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.27 - 2026-12-10
+
+- Pass the private agent pipe in the form Windows OpenSSH accepts, and preserve spaces in the public identity file path (#84).
+
 ## 2.3.26 - 2026-12-10
 
 - Verify clipboard cleanup and rejection of queued copies after locking or switching vaults, and verify explicit manual copying when the macOS pasteboard helper is unavailable (#72).
