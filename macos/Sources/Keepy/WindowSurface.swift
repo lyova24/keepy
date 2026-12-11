@@ -14,7 +14,13 @@ struct WindowSurfaceAppearance: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if #available(macOS 26, *) {
             let glass = enabled && !reduceTransparency
-            content.containerBackground(glass ? Color.clear : Color(nsColor: .windowBackgroundColor), for: .window)
+            content.containerBackground(for: .window) {
+                if glass {
+                    WindowBackdrop()
+                } else {
+                    Color(nsColor: .windowBackgroundColor)
+                }
+            }
             .toolbarBackgroundVisibility(glass ? .hidden : .automatic, for: .windowToolbar)
             .background(WindowSurfaceConfiguration(transparent: glass).frame(width: 0, height: 0))
         } else {
@@ -33,7 +39,19 @@ struct WindowSurfaceConfiguration: NSViewRepresentable {
     static func dismantleNSView(_ view: WindowSurfaceView, coordinator: ()) { view.detach() }
 }
 
-private final class WindowBackdropView: NSVisualEffectView {
+struct WindowBackdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> WindowBackdropView {
+        // SwiftUI places the backdrop behind its rendered window content.
+        let view = WindowBackdropView()
+        view.blendingMode = .behindWindow
+        view.material = .underWindowBackground
+        view.state = .followsWindowActiveState
+        return view
+    }
+    func updateNSView(_ view: WindowBackdropView, context: Context) {}
+}
+
+final class WindowBackdropView: NSVisualEffectView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
@@ -41,13 +59,12 @@ final class WindowSurfaceView: NSView {
     var transparent = false
     private weak var configuredWindow: NSWindow?
     private var originalFullSizeContent = false
-    private(set) var material: NSVisualEffectView?
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         applyAppearance()
     }
     func applyAppearance() {
-        guard let window, let content = window.contentView else { return }
+        guard let window else { return }
         if configuredWindow !== window {
             detach()
             configuredWindow = window
@@ -59,28 +76,11 @@ final class WindowSurfaceView: NSView {
         window.titlebarSeparatorStyle = transparent ? .none : .automatic
         if transparent {
             window.styleMask.insert(.fullSizeContentView)
-            if material?.superview !== content {
-                material?.removeFromSuperview()
-                let background = WindowBackdropView(frame: content.bounds)
-                // Full-size content extends behind the title bar and keeps the
-                // backdrop inside the window's supported content hierarchy.
-                background.blendingMode = .behindWindow
-                background.material = .underWindowBackground
-                background.state = .followsWindowActiveState
-                background.autoresizingMask = [.width, .height]
-                content.addSubview(background, positioned: .below, relativeTo: nil)
-                material = background
-            }
-            material?.frame = content.bounds
-            material?.isHidden = false
-        } else {
-            material?.isHidden = true
-            if !originalFullSizeContent { window.styleMask.remove(.fullSizeContentView) }
+        } else if !originalFullSizeContent {
+            window.styleMask.remove(.fullSizeContentView)
         }
     }
     func detach() {
-        material?.removeFromSuperview()
-        material = nil
         if let window = configuredWindow {
             window.isOpaque = true
             window.backgroundColor = .windowBackgroundColor

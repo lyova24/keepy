@@ -2,14 +2,24 @@ import AppKit
 import SwiftUI
 
 @MainActor private final class SurfaceSettings: ObservableObject {
-    @Published var glass = false
+    @Published var glass = true
     @Published var reduceTransparency = false
+    @Published var attached = true
 }
 private struct SurfaceProbe: View {
     @ObservedObject var settings: SurfaceSettings
-    var body: some View {
-        Text("Synthetic window test").frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(WindowSurfaceAppearance(enabled: settings.glass, reduceTransparency: settings.reduceTransparency))
+    @ViewBuilder var body: some View {
+        if settings.attached {
+            form.modifier(WindowSurfaceAppearance(enabled: settings.glass, reduceTransparency: settings.reduceTransparency))
+        } else {
+            form
+        }
+    }
+    private var form: some View {
+        VStack {
+            Text("Synthetic unlock form")
+            SecureField("Synthetic password", text: .constant("")).frame(width: 280)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 @MainActor enum NativeWindowSurface {
@@ -19,7 +29,9 @@ private struct SurfaceProbe: View {
         let settings = SurfaceSettings()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 620), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SurfaceProbe(settings: settings))
+        let originalFullSizeContent = window.styleMask.contains(.fullSizeContentView)
+        let host = NSHostingView(rootView: SurfaceProbe(settings: settings))
+        window.contentView = host
         defer { window.close() }
         func surface(in view: NSView) -> WindowSurfaceView? {
             if let surface = view as? WindowSurfaceView { return surface }
@@ -27,34 +39,44 @@ private struct SurfaceProbe: View {
         }
         func waitFor(_ predicate: () -> Bool) async throws {
             for _ in 0..<100 {
-                window.contentView?.layoutSubtreeIfNeeded()
+                host.layoutSubtreeIfNeeded()
                 if predicate() { return }
                 try await Task.sleep(for: .milliseconds(20))
             }
             preconditionFailure("Window surface did not update")
         }
-        try await waitFor { surface(in: window.contentView!) != nil }
-        let bridge = surface(in: window.contentView!)!
-        precondition(window.isOpaque && !window.titlebarAppearsTransparent)
-        settings.glass = true
-        try await waitFor { !window.isOpaque && bridge.material?.isHidden == false }
-        precondition(window.backgroundColor.alphaComponent == 0 && window.titlebarAppearsTransparent)
-        precondition(window.styleMask.contains(.fullSizeContentView))
-        precondition(bridge.material?.superview === window.contentView)
-        precondition(bridge.material?.blendingMode == .behindWindow)
-        precondition(bridge.material?.hitTest(NSPoint(x: 12, y: 12)) == nil, "Backdrop must leave input to the window content")
+        func verifyGlass() {
+            precondition(!window.isOpaque && window.backgroundColor.alphaComponent == 0 && window.titlebarAppearsTransparent)
+            precondition(window.styleMask.contains(.fullSizeContentView))
+            precondition(window.contentView === host)
+            precondition(!host.subviews.contains { $0 is NSVisualEffectView && $0.frame == host.bounds },
+                         "A full-size AppKit backdrop must not cover the SwiftUI host")
+        }
+        func verifyOpaque() {
+            precondition(window.isOpaque && window.backgroundColor.alphaComponent == 1 && !window.titlebarAppearsTransparent)
+            precondition(window.styleMask.contains(.fullSizeContentView) == originalFullSizeContent)
+        }
+
+        try await waitFor { surface(in: host) != nil && !window.isOpaque }
+        verifyGlass()
         window.setContentSize(NSSize(width: 720, height: 700))
-        window.contentView?.layoutSubtreeIfNeeded()
-        precondition(bridge.material?.frame == window.contentView?.bounds, "Material must cover the resized content area")
-        let materialFrame = window.convertToScreen(bridge.material!.convert(bridge.material!.bounds, to: nil))
-        precondition(materialFrame == window.frame, "Full-size content must place the backdrop behind the title bar")
+        host.layoutSubtreeIfNeeded()
+        verifyGlass()
         settings.reduceTransparency = true
-        try await waitFor { window.isOpaque && bridge.material?.isHidden == true }
-        precondition(window.backgroundColor.alphaComponent == 1 && !window.titlebarAppearsTransparent)
+        try await waitFor { window.isOpaque }
+        verifyOpaque()
         settings.reduceTransparency = false
         try await waitFor { !window.isOpaque }
+        verifyGlass()
         settings.glass = false
-        try await waitFor { window.isOpaque && bridge.material?.isHidden == true }
-        print("Native window surface passed: whole-window material, resize, settings changes and Reduce Transparency.")
+        try await waitFor { window.isOpaque }
+        verifyOpaque()
+        settings.glass = true
+        try await waitFor { !window.isOpaque }
+        verifyGlass()
+        settings.attached = false
+        try await waitFor { surface(in: host) == nil && window.isOpaque }
+        verifyOpaque()
+        print("Native window surface passed: visible host hierarchy, resize, opaque settings, Reduce Transparency and teardown.")
     }
 }

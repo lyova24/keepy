@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "keepy"
-version = "2.3.29"
+version = "2.3.30"
 dependencies = [
  "arboard",
  "argon2",

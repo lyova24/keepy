@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.30 - 2026-12-11
+
+- Fix blank Keepy windows on macOS 26 with Liquid Glass enabled, including the vault unlock screen.
+
 ## 2.3.29 - 2026-12-11
 
 - Add `keepy-cli run` to supply explicitly mapped vault fields as environment variables to a command, with masked password input or an existing scoped grant (#53).
