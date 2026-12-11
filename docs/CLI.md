@@ -529,11 +529,11 @@ controls. No password prompt is ever inserted into the agent's stdin.
    Granular group/entry write scopes are rejected. Parent names needed for field
    navigation accompany field metadata; other fields and values are hidden.
 3. The service returns `pending` and an unguessable `request_id`, even when no GUI
-   is running. The human reviews scope, field paths/UUIDs and duration in
-   `keepy-cli approve`, enters the masked master password and presses Enter to
-   unlock, then explicitly chooses **Approve access** or **Deny request**.
-   Unlocking alone grants nothing. Passwords stay in the human terminal and its
-   private core connection, outside the agent process and conversation.
+   is running. In `keepy-cli approve`, the human sees the vault, requested scope,
+   and time remaining. **Deny request** works while the vault is locked. To grant
+   access, choose **Unlock to approve**, enter the masked master password, review
+   the exact field paths, and explicitly choose **Approve access**. Passwords stay
+   in the human terminal and its private core connection.
 4. Poll `access_status {request_id}` on the **same connection**. It returns
    `pending`, `approved`, `denied`, `expired`, `revoked` or `cancelled` immediately.
    Pending requests expire after at most 120 seconds; grant duration is 15–3600

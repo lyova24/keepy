@@ -224,7 +224,8 @@ def exercise_approval(ssh, remote, vault, entry, fields, private_key):
         # wrapper used for graceful TUI exit would leave a shell supervising it.
         with Terminal([*ssh[:1], '-tt', *ssh[1:], 'exec ' + remote + ' approve']) as human:
             human.until(b'SSH fixture agent')
-            human.step(ENTER, b'Master password')
+            human.step(ENTER, b'Unlock to approve')
+            human.step(b'\x1b[F\x1b[A\r', b'Master password')
             human.step(PASSWORD.encode(), b'********')
             assert PASSWORD.encode() not in human.data
             human.step(ENTER, b'Review agent access')

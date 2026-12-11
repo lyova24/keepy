@@ -25,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=pathlib.Path)
     parser.add_argument('--render-dir', type=pathlib.Path)
+    parser.add_argument('--check-expiry', action='store_true', help='Wait for a pending request to expire at 90 columns.')
     args = parser.parse_args()
     binary = args.binary.resolve()
     if args.render_dir:
@@ -65,8 +66,8 @@ def main():
                 before = termios.tcgetattr(slave)
                 human = subprocess.Popen([str(binary), 'approve'], stdin=slave, stdout=slave, stderr=slave, env=env)
                 data = bytearray()
-                def until(text):
-                    deadline = time.monotonic() + 12
+                def until(text, timeout=12):
+                    deadline = time.monotonic() + timeout
                     while text not in data:
                         assert time.monotonic() < deadline, '\n'.join(qa.screen(data, width=columns))
                         if select.select([master], [], [], .1)[0]:
@@ -84,7 +85,28 @@ def main():
                     until(b'Waiting for agent requests')
                     rid = pending()
                     until(b'Synthetic build agent')
-                    step(b'\r', b'Master password')
+                    step(b'\r', b'Unlock to approve')
+                    preview = '\n'.join(qa.screen(data, width=columns))
+                    assert 'Vault: Approval Demo' in preview and 'Request expires' in preview and 'Scope: read 1' in preview
+                    assert 'Master password' not in preview and 'API token' not in preview
+                    shot('locked-review')
+                    step(b'\x1b[F\r', b'Denied')
+                    assert request('access_status', request_id=rid)['result']['state'] == 'denied'
+
+                    if args.check_expiry and columns == 90:
+                        rid = pending()
+                        until(b'Synthetic build agent')
+                        step(b'\r', b'Unlock to approve')
+                        data.clear()
+                        until(b'Request ended', timeout=130)
+                        assert request('access_status', request_id=rid)['result']['state'] == 'expired'
+                        shot('expired')
+                        step(b'\r', b'Waiting for agent requests')
+
+                    rid = pending()
+                    until(b'Synthetic build agent')
+                    step(b'\r', b'Unlock to approve')
+                    step(b'\x1b[F\x1b[A\r', b'Master password')
                     step(b'password123', b'***********')
                     assert b'password123' not in data
                     shot('masked-password')
@@ -92,7 +114,7 @@ def main():
                     assert request('access_status', request_id=rid)['result']['state'] == 'pending'
                     # Back is selected by default; password Enter never approves.
                     shot('review')
-                    step(b'\x1b[H', b'Agent label (unverified)')
+                    step(b'\x1b[H', b'Build server / API token')
                     shot('scope')
                     # End selects Deny. Move once up to explicitly select Approve.
                     step(b'\x1b[F\x1b[A\r', b'Approved')

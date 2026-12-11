@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.35 - 2026-12-11
+
+- Review and deny terminal agent requests before unlocking, then confirm resolved field access with a live expiry countdown (#91).
+
 ## 2.3.34 - 2026-12-11
 
 - Add Never and convenient intervals for desktop idle locking while preserving independent computer lock and agent expiry (#89).

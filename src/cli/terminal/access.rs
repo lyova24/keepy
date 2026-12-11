@@ -1,19 +1,26 @@
+use super::super::{Sensitive, tree};
 use super::{Client, Error, Input, KeyCode, Terminal, Value, draw, form, json, message};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+
+fn requests(client: &mut Client) -> Result<Vec<Value>, Error> {
+    client
+        .backend("access_ui_poll", &json!({}))?
+        .as_array()
+        .cloned()
+        .ok_or_else(Error::invalid)
+}
 
 pub(super) fn manage(term: &Terminal, client: &mut Client) -> Result<(), Error> {
     let mut rows = Vec::<Value>::new();
     let mut selected_id = None;
     let mut refreshed: Option<Instant> = None;
     loop {
-        if refreshed.is_none_or(|time| time.elapsed() >= Duration::from_millis(500)) {
-            let requests = client.backend("access_ui_poll", &json!({}))?;
-            rows = requests
-                .as_array()
-                .ok_or_else(Error::invalid)?
-                .iter()
+        if refreshed.is_none_or(|time| time.elapsed() >= REFRESH_INTERVAL) {
+            rows = requests(client)?
+                .into_iter()
                 .filter(|r| matches!(r["state"].as_str(), Some("pending" | "approved")))
-                .cloned()
                 .collect();
             refreshed = Some(Instant::now());
         }
@@ -40,16 +47,16 @@ pub(super) fn manage(term: &Terminal, client: &mut Client) -> Result<(), Error> 
                 .borrow()
                 .as_ref()
                 .filter(|(_, time)| time.elapsed() < Duration::from_secs(3))
-                .map(|(text, _)| format!("{text} · "))
-                .unwrap_or_default()
+                .map_or_else(
+                    || "↑↓ select · Enter review · Esc back".into(),
+                    |(text, _)| text.clone(),
+                )
         });
         draw(
             "Agent access — labels are unverified",
             &lines,
             index,
-            &format!(
-                "{status}↑↓ select · Enter review · Esc back · grants end on approving vault lock/exit"
-            ),
+            &status,
         )?;
         let key = term.key()?;
         if key != KeyCode::Null {
@@ -94,25 +101,51 @@ pub(super) fn authenticate(
     Ok(true)
 }
 fn review(term: &Terminal, client: &mut Client, row: &Value) -> Result<(), Error> {
-    if !authenticate(term, client, &row["vault_id"])? {
-        return Ok(());
-    }
-    let scope = scope_lines(client, row)?;
-    let mut selected = None;
+    let pending = row["state"] == "pending";
+    let mut unlocked = client.request("status", json!({}))?["vault_id"] == row["vault_id"];
+    let mut scope = scope_lines(client, row, unlocked)?;
+    let mut selection = None;
     let mut previous_start = 0;
+    let mut refreshed: Option<Instant> = None;
     loop {
-        let mut lines = wrap_lines(scope.clone())?;
+        if refreshed.is_none_or(|time| time.elapsed() >= REFRESH_INTERVAL) {
+            let latest = requests(client)?
+                .into_iter()
+                .find(|other| other["request_id"] == row["request_id"]);
+            let state = latest.as_ref().and_then(|item| item["state"].as_str());
+            if state != row["state"].as_str() {
+                return message(term, "Request ended", request_end_reason(state));
+            }
+            if unlocked && client.request("status", json!({}))?["vault_id"] != row["vault_id"] {
+                unlocked = false;
+                scope = scope_lines(client, row, false)?;
+                selection = None;
+            }
+            refreshed = Some(Instant::now());
+        }
+        let mut lines = scope.lines.clone();
+        lines.insert(2, deadline_line(row));
+        if !pending {
+            lines.push("Access ends when the approving session locks or exits.".into());
+        }
+        let mut lines = wrap_lines(lines)?;
         let actions_start = lines.len();
-        let index = selected.get_or_insert(actions_start);
+        let index = selection.get_or_insert(actions_start);
         if *index >= previous_start && previous_start > 0 {
             *index = actions_start + (*index - previous_start);
         }
         previous_start = actions_start;
         lines.push("Back".into());
-        if row["state"] == "pending" {
-            lines.extend(["Approve access".into(), "Deny request".into()]);
-        } else {
-            lines.push("Revoke access".into());
+        let action = match (pending, unlocked) {
+            (true, true) if scope.missing_fields => "Approval unavailable",
+            (true, true) => "Approve access",
+            (true, false) => "Unlock to approve",
+            (false, true) => "Revoke access",
+            (false, false) => "Unlock to revoke",
+        };
+        lines.push(action.into());
+        if pending {
+            lines.push("Deny request".into());
         }
         *index = (*index).min(lines.len() - 1);
         let selected = index;
@@ -135,10 +168,25 @@ fn review(term: &Terminal, client: &mut Client, row: &Value) -> Result<(), Error
             KeyCode::PageDown => *selected = (*selected + 15).min(lines.len() - 1),
             KeyCode::Esc | KeyCode::Char('\u{3}') => return Ok(()),
             KeyCode::Enter if *selected == actions_start => return Ok(()),
+            KeyCode::Enter if *selected == actions_start + 1 && !unlocked => {
+                if authenticate(term, client, &row["vault_id"])? {
+                    unlocked = true;
+                    scope = scope_lines(client, row, true)?;
+                }
+                selection = None;
+                refreshed = None;
+            }
             KeyCode::Enter if *selected > actions_start => {
-                if row["state"] == "pending" {
-                    client.backend("access_decide", &json!({"request_id":row["request_id"],"approve":*selected == actions_start+1}))?;
-                    super::notice(if *selected == actions_start + 1 {
+                if pending {
+                    let approve = *selected == actions_start + 1;
+                    if approve && scope.missing_fields {
+                        continue;
+                    }
+                    client.backend(
+                        "access_decide",
+                        &json!({"request_id":row["request_id"],"approve":approve}),
+                    )?;
+                    super::notice(if approve {
                         "Approved — keep this terminal open"
                     } else {
                         "Denied"
@@ -153,7 +201,40 @@ fn review(term: &Terminal, client: &mut Client, row: &Value) -> Result<(), Error
         }
     }
 }
-pub(super) fn scope_lines(client: &mut Client, row: &Value) -> Result<Vec<String>, Error> {
+
+fn request_end_reason(state: Option<&str>) -> &'static str {
+    match state {
+        Some("expired") => "The request or access expired. Ask the agent to request access again.",
+        Some("cancelled") => "The agent cancelled this request.",
+        Some("approved" | "denied" | "revoked") => "This request was already handled.",
+        _ => "This request is no longer available.",
+    }
+}
+
+fn deadline_line(row: &Value) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let remaining = row["expires_at"].as_u64().unwrap_or(0).saturating_sub(now);
+    let label = if row["state"] == "pending" {
+        "Request expires"
+    } else {
+        "Access expires"
+    };
+    format!("{label} in {remaining}s")
+}
+
+struct ScopeReview {
+    lines: Vec<String>,
+    missing_fields: bool,
+}
+
+fn scope_lines(
+    client: &mut Client,
+    row: &Value,
+    resolve_fields: bool,
+) -> Result<ScopeReview, Error> {
     let vaults = client.request("vault_list", json!({}))?;
     let vault_name = vaults
         .as_array()
@@ -161,9 +242,16 @@ pub(super) fn scope_lines(client: &mut Client, row: &Value) -> Result<Vec<String
         .and_then(|v| v["name"].as_str())
         .unwrap_or("Unknown vault");
     let operation = row["scope"]["operation"].as_str().unwrap_or_default();
+    let scope = row["scope"]["resources"]
+        .as_array()
+        .ok_or_else(Error::invalid)?;
+    let whole_vault = scope.as_slice() == [row["vault_id"].clone()];
     let description = match operation {
         "metadata" => {
             "Browse names, types, paths and IDs only. No credential values, SSH details or writes."
+        }
+        "read" if whole_vault => {
+            "Read all credentials, including saved private keys. No writes or OS actions."
         }
         "read" => {
             "Read selected values, including saved private keys for SSH credentials. No writes or OS actions."
@@ -173,32 +261,14 @@ pub(super) fn scope_lines(client: &mut Client, row: &Value) -> Result<Vec<String
         }
         _ => "Unsupported operation — cannot approve.",
     };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let remaining = row["expires_at"].as_u64().unwrap_or(0).saturating_sub(now);
     let mut lines = vec![
+        format!("Vault: {vault_name}"),
         format!(
             "Agent label (unverified): {}",
             row["label"].as_str().unwrap_or_default()
         ),
-        format!("Vault: {vault_name}"),
-        description.into(),
-        format!("Duration: up to {} seconds", row["lifetime_seconds"]),
-        format!(
-            "{} in {remaining} seconds",
-            if row["state"] == "pending" {
-                "Request expires"
-            } else {
-                "Access expires"
-            }
-        ),
     ];
-    let scope = row["scope"]["resources"]
-        .as_array()
-        .ok_or_else(Error::invalid)?;
-    if scope.as_slice() == [row["vault_id"].clone()] {
+    if whole_vault {
         lines.push(
             if operation == "metadata" {
                 "Scope: structure of the entire vault"
@@ -208,29 +278,51 @@ pub(super) fn scope_lines(client: &mut Client, row: &Value) -> Result<Vec<String
             .into(),
         );
     } else {
-        let tree = client.request("tree", json!({"max_items":10000}))?;
-        for id in scope {
-            let field = tree["items"]
-                .as_array()
-                .and_then(|items| items.iter().find(|r| r["id"] == *id));
-            let path = field.and_then(|f| f["path"].as_array()).map_or_else(
-                || "Missing field".into(),
-                |parts| {
-                    parts
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" / ")
-                },
-            );
+        let fields = if scope.len() == 1 { "field" } else { "fields" };
+        lines.push(format!("Scope: read {} credential {fields}", scope.len()));
+    }
+    lines.push(format!(
+        "Access duration: up to {}s",
+        row["lifetime_seconds"]
+    ));
+    lines.push(description.into());
+    let mut missing_fields = false;
+    if !whole_vault && resolve_fields {
+        let snapshot = Sensitive(client.backend("bootstrap", &json!({}))?);
+        let vault = &snapshot.0["current"];
+        if vault["id"] != row["vault_id"] {
+            return Err(Error::new("locked", "Unlock the requested vault again.", 3));
+        }
+        for (id, path) in scope.iter().zip(reviewed_field_paths(vault, scope)) {
+            missing_fields |= path.is_none();
+            let path = path.as_deref().unwrap_or("Requested field is missing");
             lines.push(format!("{path} — {}", id.as_str().unwrap_or_default()));
         }
     }
-    lines.push(format!(
-        "Request: {}",
-        row["request_id"].as_str().unwrap_or_default()
-    ));
-    Ok(lines)
+    Ok(ScopeReview {
+        lines,
+        missing_fields,
+    })
+}
+
+fn reviewed_field_paths(vault: &Value, scope: &[Value]) -> Vec<Option<String>> {
+    let rows = tree::flatten(vault);
+    scope
+        .iter()
+        .map(|id| {
+            let field = rows
+                .iter()
+                .find(|row| row["type"] == "field" && row["id"] == *id)?;
+            let parts = field["path"].as_array()?;
+            Some(
+                parts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+            )
+        })
+        .collect()
 }
 
 fn wrap_lines(lines: Vec<String>) -> Result<Vec<String>, Error> {
@@ -240,11 +332,23 @@ fn wrap_lines(lines: Vec<String>) -> Result<Vec<String>, Error> {
     Ok(lines
         .into_iter()
         .flat_map(|line| {
-            line.chars()
-                .collect::<Vec<_>>()
-                .chunks(width)
-                .map(|chunk| chunk.iter().collect::<String>())
-                .collect::<Vec<_>>()
+            let characters = line.chars().collect::<Vec<_>>();
+            let mut remaining = characters.as_slice();
+            let mut rows = Vec::new();
+            while remaining.len() > width {
+                let split = remaining[..=width]
+                    .iter()
+                    .rposition(|c| c.is_whitespace())
+                    .filter(|index| *index != 0)
+                    .unwrap_or(width);
+                rows.push(remaining[..split].iter().collect::<String>());
+                remaining = &remaining[split..];
+                while remaining.first().is_some_and(|c| c.is_whitespace()) {
+                    remaining = &remaining[1..];
+                }
+            }
+            rows.push(remaining.iter().collect());
+            rows
         })
         .collect())
 }
@@ -378,8 +482,8 @@ fn confirm_grant(
     title: &str,
     action: &str,
 ) -> Result<bool, Error> {
-    let mut lines = scope_lines(client, row)?;
-    lines.retain(|s| !s.starts_with("Request:"));
+    let mut lines = scope_lines(client, row, true)?.lines;
+    lines.insert(2, deadline_line(row));
     lines.push("Retained in the local broker; no unlock after broker restart.".into());
     let mut lines = wrap_lines(lines)?;
     let cancel = lines.len();
@@ -387,6 +491,7 @@ fn confirm_grant(
     lines.push(action.into());
     Ok(super::menu_selected(term, title, &lines, cancel)? == Some(cancel + 1))
 }
+
 fn revoke(term: &Terminal, client: &mut Client) -> Result<(), Error> {
     let rows = client.request("access_grant_list", json!({}))?;
     let rows = rows.as_array().ok_or_else(Error::invalid)?;
@@ -497,4 +602,20 @@ fn select_fields(term: &Terminal, client: &mut Client) -> Result<Option<Vec<Valu
             .map(|(_, r)| r["id"].clone())
             .collect::<Vec<_>>(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_requested_fields_beyond_the_cli_tree_limit() {
+        let mut nodes = vec![json!({"type":"entry","name":"Earlier entry"}); 10_000];
+        nodes.push(json!({"type":"entry","name":"Target entry","fields":[{"id":"target","label":"Token"}]}));
+        let vault = json!({"id":"vault","nodes":nodes});
+        assert_eq!(
+            reviewed_field_paths(&vault, &[json!("target"), json!("missing")]),
+            vec![Some("Target entry / Token".into()), None]
+        );
+    }
 }

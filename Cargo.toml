@@ -1,6 +1,6 @@
 [package]
 name = "keepy"
-version = "2.3.34"
+version = "2.3.35"
 description = "Keepy encrypted credential manager with a cross-platform CLI and native macOS app"
 authors = ["Keepy contributors"]
 edition = "2024"
