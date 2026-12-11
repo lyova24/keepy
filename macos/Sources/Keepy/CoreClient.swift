@@ -64,6 +64,7 @@ final class CoreClient: @unchecked Sendable {
                     }
                     sequence += 1
                     var request = arguments; request["id"] = sequence; request["command"] = command
+                    if command == "bootstrap" { request["desktop"] = true }
                     var encoded = try JSONSerialization.data(withJSONObject: request)
                     encoded.append(10)
                     defer { encoded.resetBytes(in: 0..<encoded.count) }

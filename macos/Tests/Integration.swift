@@ -101,11 +101,12 @@ import Foundation
         let legacyPreferences = Data(#"{"autostart":false,"auto_lock_seconds":300,"clipboard_clear_seconds":30,"appearance":"system","liquid_glass":true}"#.utf8)
         let legacySettings = try CoreClient.decoder.decode(Preferences.self, from: legacyPreferences)
         precondition(legacySettings.lockOnComputerLock)
-        _ = try await call("update_settings", ["settings": ["autostart": false, "auto_lock_seconds": 60, "clipboard_clear_seconds": 5, "appearance": "dark", "liquid_glass": false, "lock_on_computer_lock": false]])
+        precondition(legacySettings.desktopIdleLockEnabled && legacySettings.autoLockSeconds == 300)
+        _ = try await call("update_settings", ["settings": ["autostart": false, "auto_lock_seconds": 127, "desktop_idle_lock_enabled": false, "clipboard_clear_seconds": 5, "appearance": "dark", "liquid_glass": false, "lock_on_computer_lock": false]])
         _ = try await call("update_settings", ["settings": ["appearance": "light"]])
         let state = try CoreClient.decoder.decode(Bootstrap.self, from: await call("bootstrap"))
         precondition(state.settings.appearance == "light" && !state.settings.liquidGlass &&
-                     !state.settings.lockOnComputerLock && state.settings.autoLockSeconds == 60,
+                     !state.settings.lockOnComputerLock && !state.settings.desktopIdleLockEnabled && state.settings.autoLockSeconds == 127,
                      "A partial update keeps the existing sleep and security preferences")
         _ = try await call("lock_vault")
         await client.stop()

@@ -14,6 +14,7 @@ const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const MAX_VAULT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Preferences are independent switches.
 pub struct Settings {
     #[serde(default)]
     pub autostart: bool,
@@ -23,6 +24,8 @@ pub struct Settings {
     pub liquid_glass: bool,
     #[serde(default = "default_auto_lock_seconds")]
     pub auto_lock_seconds: u64,
+    #[serde(default = "desktop_idle_lock_enabled_by_default")]
+    pub desktop_idle_lock_enabled: bool,
     #[serde(default = "default_lock_on_computer_lock")]
     pub lock_on_computer_lock: bool,
     #[serde(default = "default_clipboard_clear_seconds")]
@@ -36,6 +39,7 @@ impl Default for Settings {
             appearance: default_appearance(),
             liquid_glass: default_liquid_glass(),
             auto_lock_seconds: default_auto_lock_seconds(),
+            desktop_idle_lock_enabled: desktop_idle_lock_enabled_by_default(),
             lock_on_computer_lock: default_lock_on_computer_lock(),
             clipboard_clear_seconds: default_clipboard_clear_seconds(),
         }
@@ -50,6 +54,9 @@ impl Settings {
         }
         self.liquid_glass = update.liquid_glass.unwrap_or(self.liquid_glass);
         self.auto_lock_seconds = update.auto_lock_seconds.unwrap_or(self.auto_lock_seconds);
+        self.desktop_idle_lock_enabled = update
+            .desktop_idle_lock_enabled
+            .unwrap_or(self.desktop_idle_lock_enabled);
         self.lock_on_computer_lock = update
             .lock_on_computer_lock
             .unwrap_or(self.lock_on_computer_lock);
@@ -75,6 +82,7 @@ pub struct SettingsUpdate {
     appearance: Option<String>,
     liquid_glass: Option<bool>,
     auto_lock_seconds: Option<u64>,
+    desktop_idle_lock_enabled: Option<bool>,
     lock_on_computer_lock: Option<bool>,
     clipboard_clear_seconds: Option<u64>,
 }
@@ -366,6 +374,10 @@ fn default_liquid_glass() -> bool {
 
 fn default_auto_lock_seconds() -> u64 {
     300
+}
+
+fn desktop_idle_lock_enabled_by_default() -> bool {
+    true
 }
 
 fn default_lock_on_computer_lock() -> bool {
@@ -716,10 +728,14 @@ mod tests {
     #[test]
     fn legacy_settings_keep_defaults_for_native_preferences() {
         let settings: Settings = serde_json::from_str(
-            r#"{"autostart":true,"auto_lock_seconds":300,"clipboard_clear_seconds":30}"#,
+            r#"{"autostart":true,"auto_lock_seconds":127,"clipboard_clear_seconds":30}"#,
         )
         .unwrap();
         assert_eq!(settings.appearance, "system");
+        assert_eq!(settings.auto_lock_seconds, 127);
+        assert_eq!(Settings::default().auto_lock_seconds, 300);
+        assert!(settings.desktop_idle_lock_enabled);
+        assert!(Settings::default().desktop_idle_lock_enabled);
         assert!(settings.liquid_glass);
         assert!(settings.lock_on_computer_lock);
         assert!(Settings::default().lock_on_computer_lock);

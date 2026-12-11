@@ -1192,7 +1192,7 @@ fn preferences_patch_preserves_desktop_values_and_vault_tray_tags_are_independen
         "create_vault",
         json!({"name":"Prefs","password":"password123"}),
     );
-    gui.core("update_settings",json!({"settings":{"autostart":true,"appearance":"dark","liquid_glass":false,"auto_lock_seconds":300,"clipboard_clear_seconds":30,"lock_on_computer_lock":false}}));
+    gui.core("update_settings",json!({"settings":{"autostart":true,"appearance":"dark","liquid_glass":false,"auto_lock_seconds":300,"desktop_idle_lock_enabled":false,"clipboard_clear_seconds":30,"lock_on_computer_lock":false}}));
     let mut agent = Agent::unlock(dir.path(), &vault["id"]);
     assert_eq!(
         agent.query("preferences_get", &json!({}))["result"]["local_shared"]["auto_lock_seconds"],
@@ -1207,11 +1207,13 @@ fn preferences_patch_preserves_desktop_values_and_vault_tray_tags_are_independen
     assert_eq!(settings["autostart"], true);
     assert_eq!(settings["liquid_glass"], false);
     assert_eq!(settings["lock_on_computer_lock"], false);
+    assert_eq!(settings["desktop_idle_lock_enabled"], false);
     assert_eq!(settings["auto_lock_seconds"], 300);
     for params in [
         json!({"auto_lock_seconds":59}),
         json!({"clipboard_clear_seconds":3601}),
         json!({"auto_lock_seconds":null}),
+        json!({"desktop_idle_lock_enabled":false}),
         json!({"appearance":"light"}),
     ] {
         assert_eq!(agent.query("preferences_update", &params)["ok"], false);

@@ -31,6 +31,7 @@ struct VaultSummary: Codable, Identifiable, Equatable {
 struct Preferences: Codable, Equatable {
     var autostart = false
     var autoLockSeconds = 300
+    var desktopIdleLockEnabled = true
     var lockOnComputerLock = true
     var clipboardClearSeconds = 30
     var appearance = "system"
@@ -43,6 +44,7 @@ extension Preferences {
         self.init()
         autostart = try values.decode(Bool.self, forKey: .autostart)
         autoLockSeconds = try values.decode(Int.self, forKey: .autoLockSeconds)
+        desktopIdleLockEnabled = try values.decodeIfPresent(Bool.self, forKey: .desktopIdleLockEnabled) ?? true
         lockOnComputerLock = try values.decodeIfPresent(Bool.self, forKey: .lockOnComputerLock) ?? true
         clipboardClearSeconds = try values.decode(Int.self, forKey: .clipboardClearSeconds)
         appearance = try values.decode(String.self, forKey: .appearance)

@@ -499,6 +499,8 @@ renew inactivity. Actual TUI key input renews activity. Polling metadata through
 commands as well as by the shared monitor. The monitor also invalidates changed
 master-password sessions and their SSH/clipboard resources without waiting for
 their next request. Idle timers belong independently to each client.
+The desktop **Never** option only exempts the desktop vault from idle locking.
+The numeric interval still applies to CLI sessions, agent access and reusable grants.
 
 Liquid Glass, appearance, login items, desktop shortcuts and Touch ID enrollment
 remain GUI capabilities; CLI preferences do not claim to apply those settings.

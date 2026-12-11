@@ -236,14 +236,18 @@ background blurs content behind the window while text and controls remain
 sharp. Disabling Liquid Glass or enabling macOS Reduce Transparency restores
 an opaque window. Native system controls retain their macOS styling.
 
-Set inactivity locking between 1 minute and 24 hours, and clipboard clearing
-between 5 seconds and 1 hour. Clearing applies only while the clipboard still
-belongs to the app. Copying unrelated content prevents its removal. Under
-**Settings → General → Security**, **Lock vault when the computer locks** is on
-by default and locks the vault immediately when macOS locks the screen. Display
-sleep alone follows the inactivity timer. Turning off the setting leaves the
-inactivity timer and manual locking active. Unlocking your Mac leaves the vault
-locked until you unlock it in Keepy.
+Under **Settings → General → Security**, **Lock after inactivity** measures time
+without activity in the desktop app. Choose a preset, **Custom** for an interval
+from 1 minute to 24 hours, or **Never** to keep the desktop vault open when idle.
+The default is 5 minutes. CLI and agent access retain their own inactivity limits.
+The **Lock vault when the computer locks** switch is on by default and locks the
+vault immediately when macOS locks the screen. Display sleep by itself follows
+the inactivity setting. Manual locking works with any combination of settings.
+Unlocking your Mac leaves a locked vault closed until you unlock it in Keepy.
+
+Clipboard clearing can be set between 5 seconds and 1 hour. Clearing applies only
+while the clipboard still belongs to the app. Copying unrelated content prevents
+its removal.
 Shift-Command-L locks immediately. Closing the window keeps the app in the menu
 bar. The menu bar offers Open, Lock, Settings and Quit; quitting locks first.
 Press **Command-F8** from any app to open this menu, then use the arrow

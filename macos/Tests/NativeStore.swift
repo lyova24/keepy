@@ -113,9 +113,10 @@ import AppKit
 
         var preferences = store.settings
         preferences.autoLockSeconds = 4 * 60 * 60
+        preferences.desktopIdleLockEnabled = false
         preferences.lockOnComputerLock = false
         let disabled = await store.saveSettings(preferences)
-        precondition(disabled && !store.settings.lockOnComputerLock)
+        precondition(disabled && !store.settings.lockOnComputerLock && !store.settings.desktopIdleLockEnabled)
         center.post(name: locked, object: nil)
         await store.refresh()
         precondition(store.vault != nil, "A computer lock must honor the disabled preference")
@@ -127,7 +128,7 @@ import AppKit
 
         preferences.lockOnComputerLock = true
         let enabled = await store.saveSettings(preferences)
-        precondition(enabled && store.settings.lockOnComputerLock)
+        precondition(enabled && store.settings.lockOnComputerLock && !store.settings.desktopIdleLockEnabled)
         center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
         await store.refresh()
         precondition(store.vault != nil, "Display sleep must not override a four-hour inactivity timeout")

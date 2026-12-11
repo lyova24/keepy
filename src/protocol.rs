@@ -62,7 +62,10 @@ pub(crate) enum Command {
     AccessRevoke {
         request_id: Uuid,
     },
-    Bootstrap,
+    Bootstrap {
+        #[serde(default)]
+        desktop: bool,
+    },
     Touch,
     LockVault,
     CreateVault {
@@ -391,7 +394,10 @@ fn execute_read(state: &AppState, command: Command) -> Result<Value, CommandErro
 }
 fn execute_application(state: &Arc<AppState>, command: Command) -> Result<Value, CommandError> {
     let result = match command {
-        Command::Bootstrap => {
+        Command::Bootstrap { desktop } => {
+            if desktop {
+                state.mark_desktop();
+            }
             return serde_json::to_value(state.bootstrap()?)
                 .map(|value| crate::access::project(state, value))
                 .map_err(CommandError::from);
@@ -802,7 +808,7 @@ pub(crate) fn serve_shared(
                 state.lock();
                 if !matches!(
                     command,
-                    Command::Bootstrap
+                    Command::Bootstrap { .. }
                         | Command::LockVault
                         | Command::UnlockVault { .. }
                         | Command::UnlockVaultForRun { .. }

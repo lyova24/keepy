@@ -99,7 +99,7 @@ Touch ID hardware for each supported architecture:
    unlock with the password instead.
 3. Switch vaults, lock the Mac with the screen-lock preference enabled, or quit
    during authentication. Verify that late replies leave the vault locked and
-   the inactivity timeout still applies.
+   the configured inactivity interval still applies when enabled.
 4. Restart and update the packaged app with the same signing identity/profile;
    confirm protected retrieval still works. Verify an ad-hoc build shows the
    unavailable state and still accepts the master password.

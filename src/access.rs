@@ -57,10 +57,10 @@ impl Consent {
                 && (owner
                     .as_ref()
                     .is_none_or(|s| !s.matches_session(self.vault, self.owner_generation))
-                    || self
-                        .approver
-                        .upgrade()
-                        .is_none_or(|s| !s.matches_session(self.vault, self.approver_generation))));
+                    || self.approver.upgrade().is_none_or(|s| {
+                        !s.matches_session(self.vault, self.approver_generation)
+                            || s.desktop_consent_idle_expired()
+                    })));
         if invalid {
             self.phase = "expired".into();
             if let Some(owner) = owner
@@ -329,7 +329,7 @@ pub(crate) fn check(state: &AppState, command: &Command) -> Result<(), String> {
             | Command::AccessGrantClaim { .. }
             | Command::AccessStatus { .. }
             | Command::AccessCancel { .. }
-            | Command::Bootstrap
+            | Command::Bootstrap { .. }
             | Command::Touch
             | Command::LockVault
             | Command::UnlockVault { .. }

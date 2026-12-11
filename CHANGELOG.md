@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.34 - 2026-12-11
+
+- Add Never and convenient intervals for desktop idle locking while preserving independent computer lock and agent expiry (#89).
+
 ## 2.3.33 - 2026-12-11
 
 - Keep existing vault sessions connected when a new client fails to initialize, and identify app-pipe and broker-socket failures in diagnostics (#88).

@@ -67,7 +67,10 @@ the originating client connection; other clients still require their own authent
 signing constraints, and hardware verification procedure.
 
 A backend watchdog enforces inactivity independently of the native UI's polling.
-Local AppKit input updates activity. The UI observes the distributed macOS
+Local AppKit input updates activity. The desktop connection can skip its idle lock
+when the user selects **Never**. Agent consent, CLI sessions and retained grants
+continue to observe the configured inactivity interval and their access limits.
+The UI observes the distributed macOS
 screen-lock notification and locks the vault when the persisted
 `lock_on_computer_lock` preference is enabled. The preference defaults to enabled
 when absent in an existing registry. Display sleep leaves inactivity enforcement

@@ -32,6 +32,7 @@ pub struct AppState {
     pub(crate) access: Arc<crate::access::AccessHub>,
     pub(crate) access_id: Mutex<Option<Uuid>>,
     generation: std::sync::atomic::AtomicU64,
+    desktop: std::sync::atomic::AtomicBool,
     storage: AppStorage,
     config: Mutex<AppConfig>,
     session: Mutex<Option<Session>>,
@@ -179,6 +180,7 @@ impl AppState {
             access: Arc::new(crate::access::AccessHub::default()),
             access_id: Mutex::new(None),
             generation: std::sync::atomic::AtomicU64::new(0),
+            desktop: std::sync::atomic::AtomicBool::new(false),
             storage,
             config: Mutex::new(config),
             session: Mutex::new(None),
@@ -239,16 +241,38 @@ impl AppState {
         });
     }
 
-    fn expire_if_idle(&self) -> bool {
-        let timeout = self
-            .config
-            .lock()
-            .map_or(300, |config| config.settings.auto_lock_seconds);
+    pub(crate) fn mark_desktop(&self) {
+        self.desktop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn idle_lock_settings(&self) -> (u64, bool) {
+        self.config.lock().map_or((300, false), |config| {
+            let desktop_exempt = self.desktop.load(std::sync::atomic::Ordering::Relaxed)
+                && !config.settings.desktop_idle_lock_enabled;
+            (config.settings.auto_lock_seconds, desktop_exempt)
+        })
+    }
+
+    fn idle_elapsed(&self, timeout: u64) -> bool {
         let elapsed = self
             .last_activity
             .lock()
             .map_or(timeout, |last| last.elapsed().as_secs());
-        elapsed >= timeout && self.lock()
+        elapsed >= timeout
+    }
+
+    pub(crate) fn desktop_consent_idle_expired(&self) -> bool {
+        let (timeout, desktop_exempt) = self.idle_lock_settings();
+        desktop_exempt && self.idle_elapsed(timeout)
+    }
+
+    fn expire_if_idle(&self) -> bool {
+        let (timeout, desktop_exempt) = self.idle_lock_settings();
+        if desktop_exempt && self.access_id.lock().is_ok_and(|id| id.is_none()) {
+            return false;
+        }
+        self.idle_elapsed(timeout) && self.lock()
     }
 
     pub fn lock(&self) -> bool {
@@ -1156,6 +1180,110 @@ mod tests {
             Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
         state.refresh_current().unwrap();
         assert!(state.bootstrap().unwrap().current.is_none());
+    }
+
+    #[test]
+    fn desktop_never_preserves_the_saved_interval_and_only_exempts_the_desktop_session() {
+        let directory = tempdir().unwrap();
+        let storage = AppStorage::new(directory.path(), directory.path()).unwrap();
+        let mut config = AppConfig::default();
+        config.settings.auto_lock_seconds = 127;
+        config.settings.desktop_idle_lock_enabled = false;
+        storage.save_config(&config).unwrap();
+
+        let desktop = Arc::new(AppState::new(storage.clone(), config));
+        let mut response = Vec::new();
+        crate::protocol::serve_shared(
+            &b"{\"id\":1,\"command\":\"bootstrap\",\"desktop\":true}\n"[..],
+            &mut response,
+            &desktop,
+            &Mutex::new(()),
+        )
+        .unwrap();
+        let bootstrap: serde_json::Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(bootstrap["result"]["settings"]["auto_lock_seconds"], 127);
+        assert_eq!(
+            bootstrap["result"]["settings"]["desktop_idle_lock_enabled"],
+            false
+        );
+
+        let vault = desktop
+            .create_vault("Desktop", b"test-password")
+            .unwrap()
+            .id;
+        let retained = desktop.retained_session(vault).unwrap();
+        let cli = AppState::new(storage.clone(), storage.load_config().unwrap());
+        cli.unlock_vault(vault, b"test-password").unwrap();
+        for state in [&*desktop, &*retained, &cli] {
+            *state.last_activity.lock().unwrap() = Instant::now()
+                .checked_sub(Duration::from_secs(128))
+                .unwrap();
+            state.refresh_current().unwrap();
+        }
+        assert!(desktop.bootstrap().unwrap().current.is_some());
+        assert!(retained.bootstrap().unwrap().current.is_none());
+        assert!(cli.bootstrap().unwrap().current.is_none());
+        assert!(desktop.lock());
+        assert!(desktop.bootstrap().unwrap().current.is_none());
+
+        desktop.unlock_vault(vault, b"test-password").unwrap();
+        desktop
+            .save_settings(serde_json::from_str(r#"{"desktop_idle_lock_enabled":true}"#).unwrap())
+            .unwrap();
+        *desktop.last_activity.lock().unwrap() = Instant::now()
+            .checked_sub(Duration::from_secs(128))
+            .unwrap();
+        desktop.refresh_current().unwrap();
+        let restored = desktop.bootstrap().unwrap();
+        assert!(restored.current.is_none());
+        assert_eq!(restored.settings.auto_lock_seconds, 127);
+    }
+
+    #[test]
+    fn desktop_never_keeps_approver_and_agent_inactivity_checks_for_consent() {
+        let directory = tempdir().unwrap();
+        let storage = AppStorage::new(directory.path(), directory.path()).unwrap();
+        let mut config = AppConfig::default();
+        config.settings.desktop_idle_lock_enabled = false;
+        storage.save_config(&config).unwrap();
+        let desktop = Arc::new(AppState::new(storage.clone(), config.clone()));
+        desktop.mark_desktop();
+        let vault = desktop
+            .create_vault("Desktop", b"test-password")
+            .unwrap()
+            .id;
+        let hub = &desktop.access;
+        hub.list(&desktop).unwrap();
+
+        for approver_idle in [true, false] {
+            let agent =
+                Arc::new(AppState::new(storage.clone(), config.clone()).with_access(hub.clone()));
+            agent.mark_desktop();
+            let request = hub
+                .request(
+                    &agent,
+                    vault,
+                    crate::access::Scope {
+                        operation: "metadata".into(),
+                        resources: vec![vault],
+                    },
+                    3600,
+                    "Test".into(),
+                    "gui".into(),
+                )
+                .unwrap();
+            let id = Uuid::parse_str(request["request_id"].as_str().unwrap()).unwrap();
+            hub.decide(&desktop, id, true).unwrap();
+            assert!(hub.valid(id));
+            let idle = if approver_idle { &desktop } else { &agent };
+            *idle.last_activity.lock().unwrap() = Instant::now()
+                .checked_sub(Duration::from_secs(301))
+                .unwrap();
+            idle.refresh_current().unwrap();
+            assert!(!hub.valid(id));
+            assert!(agent.bootstrap().unwrap().current.is_none());
+            assert!(desktop.bootstrap().unwrap().current.is_some());
+        }
     }
 
     #[test]
