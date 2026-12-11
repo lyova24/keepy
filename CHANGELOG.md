@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.33 - 2026-12-11
+
+- Keep existing vault sessions connected when a new client fails to initialize, and identify app-pipe and broker-socket failures in diagnostics (#88).
+
 ## 2.3.32 - 2026-12-11
 
 - Make agent review easier to scan, defer requests during edits, and simplify the agent action and icon in the toolbar (#90).

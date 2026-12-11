@@ -122,6 +122,46 @@ fn shared_broker_survives_agent_process_group_shutdown() {
 }
 
 #[test]
+fn desktop_vault_stays_open_across_agent_requests_and_disconnects() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut gui = Pipe::start(env!("CARGO_BIN_EXE_keepy-core"), dir.path(), &[]);
+    let vault = gui.core(
+        "create_vault",
+        json!({"name":"Synthetic","password":"synthetic-password"}),
+    );
+    let vault_id = &vault["id"];
+
+    for channel in ["cli", "gui"] {
+        gui.core("access_ui_poll", json!({}));
+        let mut agent = Pipe::start(env!("CARGO_BIN_EXE_keepy-cli"), dir.path(), &["session"]);
+        let requested = machine(
+            &mut agent,
+            "access_request",
+            json!({
+                "vault_id": vault_id,
+                "approval_channel": channel,
+                "scope": {"operation": "metadata", "resources": [vault_id]},
+                "lifetime_seconds": 60,
+                "label": "Synthetic agent"
+            }),
+        );
+        assert_eq!(requested["result"]["state"], "pending");
+        assert_eq!(gui.core("bootstrap", json!({}))["current"]["id"], *vault_id);
+        if channel == "gui" {
+            assert_eq!(
+                gui.core(
+                    "access_decide",
+                    json!({"request_id":requested["result"]["request_id"],"approve":true}),
+                )["state"],
+                "approved"
+            );
+        }
+        drop(agent);
+        assert_eq!(gui.core("bootstrap", json!({}))["current"]["id"], *vault_id);
+    }
+}
+
+#[test]
 fn shared_broker_reports_config_failure_to_desktop_without_private_details() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("config.json"), "synthetic-private-config").unwrap();

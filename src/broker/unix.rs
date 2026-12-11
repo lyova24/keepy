@@ -1,4 +1,5 @@
 //! Owner-only local transport. Each connection owns an independent `AppState`.
+use super::{MAX_FRAME, forward, read_response};
 use crate::{
     app::AppState,
     diagnostics::{self, ServiceEvent},
@@ -25,7 +26,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const MAX_FRAME: usize = 72 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn storage() -> Result<AppStorage, StorageError> {
@@ -127,7 +127,7 @@ impl Remote {
         }
         self.reader.get_mut().write_all(&bytes)?;
         self.reader.get_mut().write_all(b"\n")?;
-        let line = read_frame(&mut self.reader)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+        let line = read_response(&mut self.reader)?;
         let mut sensitive = crate::cli::Sensitive(serde_json::from_slice(&line)?);
         let value = &mut sensitive.0;
         if value["id"] != self.sequence {
@@ -142,29 +142,7 @@ impl Remote {
             .take()))
     }
 }
-fn read_frame(input: &mut impl BufRead) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let mut bytes = Zeroizing::new(Vec::new());
-    loop {
-        let chunk = input.fill_buf()?;
-        if chunk.is_empty() {
-            break;
-        }
-        let count = chunk
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(chunk.len(), |i| i + 1);
-        if bytes.len() + count > MAX_FRAME {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-        input.consume(count);
-        if bytes.ends_with(b"\n") {
-            break;
-        }
-    }
-    Ok((!bytes.is_empty()).then_some(bytes))
-}
-pub(crate) fn proxy(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+pub(crate) fn proxy(input: impl BufRead, output: impl Write) -> io::Result<()> {
     let mut remote = match Remote::connect() {
         Ok(remote) => remote,
         Err(error) => {
@@ -174,20 +152,54 @@ pub(crate) fn proxy(input: impl BufRead, mut output: impl Write) -> io::Result<(
                 output,
                 "The shared Keepy service could not start or connect. Check storage permissions and quit any older Keepy version, then retry.",
                 None,
-            );
+            )
+            .inspect_err(|error| diagnostics::report_io(ServiceEvent::ProtocolIo, error));
         }
     };
-    let mut input = input;
-    while let Some(frame) = read_frame(&mut input)? {
-        remote.reader.get_mut().write_all(&frame)?;
-        if !frame.ends_with(b"\n") {
-            remote.reader.get_mut().write_all(b"\n")?;
+    forward(input, output, &mut remote.reader)
+}
+
+fn accept_client(
+    listener: &UnixListener,
+    prepare: impl FnOnce(&UnixStream) -> io::Result<bool>,
+) -> io::Result<Option<UnixStream>> {
+    let stream = match listener.accept() {
+        Ok((stream, _)) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock
+                    | io::ErrorKind::Interrupted
+                    | io::ErrorKind::ConnectionAborted
+            ) =>
+        {
+            return Ok(None);
         }
-        let response = read_frame(&mut remote.reader)?.ok_or(io::ErrorKind::UnexpectedEof)?;
-        output.write_all(&response)?;
-        output.flush()?;
+        Err(error) => return Err(error),
+    };
+    match prepare(&stream) {
+        Ok(true) => Ok(Some(stream)),
+        Ok(false) => Ok(None),
+        Err(error) => {
+            diagnostics::report_io(ServiceEvent::BrokerClientSetup, &error);
+            Ok(None)
+        }
     }
-    Ok(())
+}
+
+struct ClientSlot(Arc<AtomicUsize>);
+
+impl ClientSlot {
+    fn acquire(active: &Arc<AtomicUsize>) -> Self {
+        active.fetch_add(1, Ordering::SeqCst);
+        Self(active.clone())
+    }
+}
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 pub(crate) fn run_server() -> io::Result<()> {
@@ -210,55 +222,92 @@ pub(crate) fn run_server() -> io::Result<()> {
     let active = Arc::new(AtomicUsize::new(0));
     let mut idle = Instant::now();
     loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                if peer_uid(&stream)? != uid || active.load(Ordering::SeqCst) >= 64 {
-                    continue;
-                }
-                // Idle connections have a bounded lifetime, independent of GUI polling.
-                stream.set_read_timeout(Some(Duration::from_secs(86_400)))?;
-                stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
-                active.fetch_add(1, Ordering::SeqCst);
-                let active = active.clone();
-                let gate = gate.clone();
-                let access = access.clone();
-                let storage = storage.clone();
-                thread::spawn(move || {
-                    let result = (|| -> io::Result<()> {
-                        let input = BufReader::new(stream.try_clone()?);
-                        let config = match storage.load_config() {
-                            Ok(config) => config,
-                            Err(error) => {
-                                return protocol::serve_startup_config_failure(
-                                    input, stream, &error,
-                                );
-                            }
-                        };
-                        let state = Arc::new(AppState::new(storage, config).with_access(access));
-                        state.spawn_idle_monitor(gate.clone());
-                        let result = protocol::serve_shared(input, stream, &state, &gate);
-                        state.lock();
-                        result
-                    })();
-                    if let Err(error) = result {
-                        diagnostics::report(ServiceEvent::ProtocolIo, error.raw_os_error());
-                    }
-                    active.fetch_sub(1, Ordering::SeqCst);
-                });
+        let stream = accept_client(&listener, |stream| {
+            if active.load(Ordering::SeqCst) >= 64 || peer_uid(stream)? != uid {
+                return Ok(false);
+            }
+            // Idle connections have a bounded lifetime, independent of GUI polling.
+            stream.set_read_timeout(Some(Duration::from_secs(86_400)))?;
+            stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
+            Ok(true)
+        })
+        .inspect_err(|error| diagnostics::report_io(ServiceEvent::BrokerAccept, error))?;
+        let Some(stream) = stream else {
+            if active.load(Ordering::SeqCst) > 0 || access.retained() {
                 idle = Instant::now();
             }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if active.load(Ordering::SeqCst) > 0 || access.retained() {
-                    idle = Instant::now();
-                }
-                if idle.elapsed() > Duration::from_secs(3) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(25));
+            if idle.elapsed() > Duration::from_secs(3) {
+                break;
             }
-            Err(e) => return Err(e),
+            thread::sleep(Duration::from_millis(25));
+            continue;
+        };
+        let slot = ClientSlot::acquire(&active);
+        let gate = gate.clone();
+        let access = access.clone();
+        let storage = storage.clone();
+        let worker = thread::Builder::new().spawn(move || {
+            let _slot = slot;
+            let result = (|| -> io::Result<()> {
+                let input = BufReader::new(stream.try_clone()?);
+                let config = match storage.load_config() {
+                    Ok(config) => config,
+                    Err(error) => {
+                        return protocol::serve_startup_config_failure(input, stream, &error);
+                    }
+                };
+                let state = Arc::new(AppState::new(storage, config).with_access(access));
+                state.spawn_idle_monitor(gate.clone());
+                let result = protocol::serve_shared(input, stream, &state, &gate);
+                state.lock();
+                result
+            })();
+            if let Err(error) = result {
+                diagnostics::report_io(ServiceEvent::ProtocolIo, &error);
+            }
+        });
+        if let Err(error) = worker {
+            diagnostics::report_io(ServiceEvent::BrokerClientSetup, &error);
         }
+        idle = Instant::now();
     }
     fs::remove_file(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn failed_client_setup_preserves_established_and_new_connections() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("listener");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let mut existing = UnixStream::connect(&path).unwrap();
+        let mut accepted = accept_client(&listener, |_| Ok(true)).unwrap().unwrap();
+
+        let rejected = UnixStream::connect(&path).unwrap();
+        assert!(
+            accept_client(&listener, |_| Err(io::ErrorKind::ConnectionAborted.into()))
+                .unwrap()
+                .is_none()
+        );
+        drop(rejected);
+
+        existing.write_all(b"existing").unwrap();
+        let mut frame = [0; 8];
+        accepted.read_exact(&mut frame).unwrap();
+        assert_eq!(&frame, b"existing");
+
+        let mut new_client = UnixStream::connect(&path).unwrap();
+        let mut new_connection = accept_client(&listener, |_| Ok(true)).unwrap().unwrap();
+        new_client.write_all(b"new").unwrap();
+        let mut frame = [0; 3];
+        new_connection.read_exact(&mut frame).unwrap();
+        assert_eq!(&frame, b"new");
+    }
 }

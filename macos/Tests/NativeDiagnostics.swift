@@ -27,6 +27,7 @@ import Foundation
                 attempts=$((attempts + 1))
             done
             printf '%s\\n' '\(secret)' 'KEEPY_DIAG service_protocol_io \(secret)' 'KEEPY_DIAG service_protocol_io 32' >&2
+            printf '%s\\n' 'KEEPY_DIAG service_transport_broker_write 32' 'KEEPY_DIAG service_transport_broker_read' 'KEEPY_DIAG service_transport_client_read \(secret)' >&2
             printf '%s\\n' '{"id":1,"error":"\(secret)","error_code":"validation_failed","service_event":"service_startup_config","os_code":99}'
             IFS= read -r request
             printf '%s\\n' '{"id":2,"error":"\(secret)","error_code":"service_unavailable","service_event":"service_startup_config","os_code":13}'
@@ -67,7 +68,7 @@ import Foundation
                 let row = try JSONSerialization.jsonObject(with: Data(line.utf8))
                 return row as! [String: Any]
             }
-            if rows.contains(where: { $0["event"] as? String == "service_protocol_io" }) &&
+            if rows.contains(where: { $0["event"] as? String == "service_transport_broker_read" }) &&
                 rows.contains(where: { $0["event"] as? String == "core_exited" }) { break }
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -77,6 +78,9 @@ import Foundation
         precondition(rows.contains { $0["event"] as? String == "request_rejected" && $0["code"] as? String == "validation_failed" })
         precondition(rows.contains { $0["event"] as? String == "core_exited" && $0["number"] as? Int == 7 })
         precondition(rows.filter { $0["event"] as? String == "service_protocol_io" }.count == 1)
+        precondition(rows.contains { $0["event"] as? String == "service_transport_broker_write" && $0["number"] as? Int == 32 })
+        precondition(rows.contains { $0["event"] as? String == "service_transport_broker_read" && $0["number"] == nil })
+        precondition(!events.contains("service_transport_client_read"))
         let brokerEvents = rows.filter { $0["event"] as? String == "service_startup_config" }
         precondition(brokerEvents.count == 1 && brokerEvents.first?["number"] as? Int == 13,
                      "A broker startup event must accompany an unavailable-service response")

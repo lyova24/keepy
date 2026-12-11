@@ -1,4 +1,5 @@
 //! Owner-only local transport. Each connection owns an independent `AppState`.
+use super::{MAX_FRAME, forward, read_response};
 use crate::{
     app::AppState,
     diagnostics::{self, ServiceEvent},
@@ -30,7 +31,6 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-const MAX_FRAME: usize = 72 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECTION_POLL: Duration = Duration::from_millis(25);
 
@@ -118,7 +118,7 @@ impl Remote {
         }
         self.reader.get_mut().write_all(&bytes)?;
         self.reader.get_mut().write_all(b"\n")?;
-        let line = read_frame(&mut self.reader)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+        let line = read_response(&mut self.reader)?;
         let mut sensitive = crate::cli::Sensitive(serde_json::from_slice(&line)?);
         let value = &mut sensitive.0;
         if value["id"] != self.sequence {
@@ -139,29 +139,7 @@ fn connection_timeout() -> io::Error {
         "Keepy service could not start; check storage permissions or an older Keepy instance.",
     )
 }
-fn read_frame(input: &mut impl BufRead) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let mut bytes = Zeroizing::new(Vec::new());
-    loop {
-        let chunk = input.fill_buf()?;
-        if chunk.is_empty() {
-            break;
-        }
-        let count = chunk
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(chunk.len(), |i| i + 1);
-        if bytes.len() + count > MAX_FRAME {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-        input.consume(count);
-        if bytes.ends_with(b"\n") {
-            break;
-        }
-    }
-    Ok((!bytes.is_empty()).then_some(bytes))
-}
-pub(crate) fn proxy(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+pub(crate) fn proxy(input: impl BufRead, output: impl Write) -> io::Result<()> {
     let mut remote = match Remote::connect() {
         Ok(remote) => remote,
         Err(error) => {
@@ -171,20 +149,11 @@ pub(crate) fn proxy(input: impl BufRead, mut output: impl Write) -> io::Result<(
                 output,
                 "The shared Keepy service could not start or connect. Check storage permissions and quit any older Keepy version, then retry.",
                 None,
-            );
+            )
+            .inspect_err(|error| diagnostics::report_io(ServiceEvent::ProtocolIo, error));
         }
     };
-    let mut input = input;
-    while let Some(frame) = read_frame(&mut input)? {
-        remote.reader.get_mut().write_all(&frame)?;
-        if !frame.ends_with(b"\n") {
-            remote.reader.get_mut().write_all(b"\n")?;
-        }
-        let response = read_frame(&mut remote.reader)?.ok_or(io::ErrorKind::UnexpectedEof)?;
-        output.write_all(&response)?;
-        output.flush()?;
-    }
-    Ok(())
+    forward(input, output, &mut remote.reader)
 }
 
 pub(crate) fn run_server() -> io::Result<()> {
@@ -209,7 +178,7 @@ pub(crate) fn run_server() -> io::Result<()> {
                     continue;
                 }
                 if let Err(error) = check_peer(&stream) {
-                    diagnostics::report(ServiceEvent::ProtocolIo, error.raw_os_error());
+                    diagnostics::report_io(ServiceEvent::BrokerClientSetup, &error);
                     continue;
                 }
                 // Idle connections have a bounded lifetime, independent of GUI polling.
@@ -251,7 +220,10 @@ pub(crate) fn run_server() -> io::Result<()> {
                     break;
                 }
             }
-            Ok(Err(e)) => return Err(e),
+            Ok(Err(error)) => {
+                diagnostics::report_io(ServiceEvent::BrokerAccept, &error);
+                return Err(error);
+            }
         }
     }
     Ok(())

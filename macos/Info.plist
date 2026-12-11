@@ -5,8 +5,8 @@
   <key>CFBundleDisplayName</key><string>Keepy</string>
   <key>CFBundleIdentifier</key><string>dev.keepy.desktop</string>
   <key>CFBundleExecutable</key><string>keepy</string>
-  <key>CFBundleShortVersionString</key><string>2.3.32</string>
-  <key>CFBundleVersion</key><string>2.3.32</string>
+  <key>CFBundleShortVersionString</key><string>2.3.33</string>
+  <key>CFBundleVersion</key><string>2.3.33</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>

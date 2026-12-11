@@ -9,6 +9,12 @@ pub enum ServiceEvent {
     StartupConfig,
     StartupConnect,
     ProtocolIo,
+    TransportClientRead,
+    TransportClientWrite,
+    TransportBrokerRead,
+    TransportBrokerWrite,
+    BrokerClientSetup,
+    BrokerAccept,
     Panic,
 }
 
@@ -20,6 +26,12 @@ impl ServiceEvent {
             Self::StartupConfig => "service_startup_config",
             Self::StartupConnect => "service_startup_connect",
             Self::ProtocolIo => "service_protocol_io",
+            Self::TransportClientRead => "service_transport_client_read",
+            Self::TransportClientWrite => "service_transport_client_write",
+            Self::TransportBrokerRead => "service_transport_broker_read",
+            Self::TransportBrokerWrite => "service_transport_broker_write",
+            Self::BrokerClientSetup => "service_broker_client_setup",
+            Self::BrokerAccept => "service_broker_accept",
             Self::Panic => "service_panic",
         }
     }
@@ -40,6 +52,10 @@ fn write_event(
 
 pub fn report(event: ServiceEvent, os_code: Option<i32>) {
     let _ = write_event(io::stderr().lock(), event, os_code);
+}
+
+pub(crate) fn report_io(event: ServiceEvent, error: &io::Error) {
+    report(event, error.raw_os_error());
 }
 
 pub(crate) fn install_panic_hook() {

@@ -28,6 +28,12 @@ final class AppDiagnostics: @unchecked Sendable {
         case serviceStartupConfig = "service_startup_config"
         case serviceStartupConnect = "service_startup_connect"
         case serviceProtocolIO = "service_protocol_io"
+        case serviceTransportClientRead = "service_transport_client_read"
+        case serviceTransportClientWrite = "service_transport_client_write"
+        case serviceTransportBrokerRead = "service_transport_broker_read"
+        case serviceTransportBrokerWrite = "service_transport_broker_write"
+        case serviceBrokerClientSetup = "service_broker_client_setup"
+        case serviceBrokerAccept = "service_broker_accept"
         case servicePanic = "service_panic"
 
         var level: Level {
@@ -325,7 +331,9 @@ final class CoreDiagnosticInput: @unchecked Sendable {
         guard (2...3).contains(fields.count), fields[0] == "KEEPY_DIAG",
               let event = AppDiagnostics.Event(rawValue: String(fields[1])) else { return }
         switch event {
-        case .serviceStartupStorage, .serviceStartupLock, .serviceStartupConfig, .serviceStartupConnect, .serviceProtocolIO, .servicePanic:
+        case .serviceStartupStorage, .serviceStartupLock, .serviceStartupConfig, .serviceStartupConnect,
+             .serviceProtocolIO, .serviceTransportClientRead, .serviceTransportClientWrite, .serviceTransportBrokerRead,
+             .serviceTransportBrokerWrite, .serviceBrokerClientSetup, .serviceBrokerAccept, .servicePanic:
             let number = fields.count == 3 ? Int32(fields[2]) : nil
             guard fields.count == 2 || number != nil else { return }
             journal.record(.core, event, number: number.map(Int.init))

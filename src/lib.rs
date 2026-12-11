@@ -29,8 +29,7 @@ pub fn service_main() {
         }
         return;
     }
-    if let Err(error) = broker::proxy(io::stdin().lock(), io::stdout().lock()) {
-        diagnostics::report(diagnostics::ServiceEvent::ProtocolIo, error.raw_os_error());
+    if broker::proxy(io::stdin().lock(), io::stdout().lock()).is_err() {
         std::process::exit(1);
     }
 }
