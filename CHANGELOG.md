@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.31 - 2026-12-11
+
+- Keep the vault unlocked when reselected and use a single vault selector on the lock screen (#92).
+
 ## 2.3.30 - 2026-12-11
 
 - Fix blank Keepy windows on macOS 26 with Liquid Glass enabled, including the vault unlock screen.

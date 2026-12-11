@@ -13,6 +13,12 @@ import AppKit
         precondition(unlocked && store.vault != nil)
         let originalEntry = store.vault!.node(entryId)!
         let originalTags = originalEntry.tags
+        store.selection = entryId; store.search = originalEntry.name
+        store.switchVault(to: vaultId)
+        await store.refresh()
+        precondition(store.vault?.id == vaultId && store.selection == entryId && store.search == originalEntry.name,
+                     "Reselecting the open vault preserves the session, selection, and search")
+        store.clearFilters()
         store.selection = entryId; store.tagFilter = [.yellow]
         precondition(store.selectedNode == nil && store.destination == nil, "Hidden rows must not remain action targets while filtering")
         store.clearFilters()
@@ -82,7 +88,8 @@ import AppKit
         let otherCreated = await store.authenticate(name: "Tag Filter Session Test", password: "synthetic-other-password")
         precondition(otherCreated && store.vault!.id != vaultId && !store.isFiltering, "A new vault must not inherit another vault's filters")
         store.search = "other-vault"; store.tagFilter = [.green]
-        store.selectedVaultId = vaultId
+        store.switchVault(to: vaultId)
+        precondition(store.vault == nil && store.selectedVaultId == vaultId, "Switching to a different vault locks the current one")
         let originalUnlocked = await store.authenticate(password: "synthetic-test-password")
         precondition(originalUnlocked && store.vault!.id == vaultId && !store.isFiltering, "Switching vaults clears temporary search and tag filters")
         precondition(Set(store.vault!.node(entryId)!.tags) == Set(originalTags))

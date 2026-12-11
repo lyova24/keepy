@@ -153,6 +153,11 @@ struct EditorRoute: Identifiable {
             do { _ = try await core.request("lock_vault") } catch { fail(error) }
         }
     }
+    func switchVault(to id: String) {
+        guard id != (vault?.id ?? selectedVaultId), vaults.contains(where: { $0.id == id }) else { return }
+        if vault != nil { lock() }
+        selectedVaultId = id
+    }
     func observeComputerLock(on center: NotificationCenter) -> NSObjectProtocol {
         center.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {

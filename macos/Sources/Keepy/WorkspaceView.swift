@@ -109,8 +109,13 @@ struct WorkspaceView: View {
         .navigationTitle(store.vault == nil ? AppLogo.name : store.vaultName)
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Menu { vaultMenu } label: { Label("Vaults", systemImage: "externaldrive") }
-                    .disabled(store.busy || !store.ready || !store.serviceAvailable || store.editor != nil || store.vaultSettingsHaveChanges)
+                Group {
+                    if store.vault != nil {
+                        Menu { vaultMenu } label: { Label("Vaults", systemImage: "externaldrive") }
+                    } else {
+                        SettingsLink { Label("Settings", systemImage: "gearshape") }
+                    }
+                }.disabled(store.busy || !store.ready || !store.serviceAvailable || store.editor != nil || store.vaultSettingsHaveChanges)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("Agent Access (\(store.agentRequests.filter {$0.state=="pending"}.count))", systemImage:"person.badge.key") { store.showingAgentAccess=true }
@@ -153,12 +158,13 @@ struct WorkspaceView: View {
     }
     @ViewBuilder var vaultMenu: some View {
         ForEach(store.vaults) { vault in
-            Button(vault.name) { store.lock(); store.selectedVaultId = vault.id }
+            Button { store.switchVault(to: vault.id) } label: {
+                if vault.id == store.vault?.id { Label(vault.name, systemImage: "checkmark") }
+                else { Text(vault.name) }
+            }
         }
-        if store.vault != nil {
-            Divider()
-            Button("Current Vault Settings…") { store.openVaultSettings(.overview) }.disabled(!store.canManageVault)
-        }
+        Divider()
+        Button("Current Vault Settings…") { store.openVaultSettings(.overview) }.disabled(!store.canManageVault)
         Divider()
         SettingsLink { Text("Settings…") }
     }
@@ -336,6 +342,9 @@ struct AuthenticationView: View {
             }
             VStack(spacing: 12) {
                 if creating { TextField("Vault name", text: $name).textFieldStyle(.roundedBorder) }
+                else if store.vaults.count == 1, let vault = store.vaults.first {
+                    Text(vault.name).font(.headline).multilineTextAlignment(.center)
+                }
                 else {
                     Picker("Vault", selection: $store.selectedVaultId) {
                         ForEach(store.vaults) { Text($0.name).tag($0.id) }
