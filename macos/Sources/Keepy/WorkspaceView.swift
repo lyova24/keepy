@@ -118,8 +118,11 @@ struct WorkspaceView: View {
                 }.disabled(store.busy || !store.ready || !store.serviceAvailable || store.editor != nil || store.vaultSettingsHaveChanges)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                Button("Agent Access (\(store.agentRequests.filter {$0.state=="pending"}.count))", systemImage:"person.badge.key") { store.showingAgentAccess=true }
-                    .disabled(!store.serviceAvailable || store.busy || store.editor != nil || store.showingKeys)
+                if store.hasCurrentAgentAccess {
+                    Button("Agent Access", systemImage: "person.crop.circle") { store.showingAgentAccess = true }
+                        .help(store.hasPendingAgentRequests ? "Review pending agent requests" : "Manage active agent access")
+                        .disabled(!store.serviceAvailable || store.busy || store.editor != nil || store.showingKeys || store.vaultSettingsHaveChanges)
+                }
                 if store.vault != nil {
                     Button("Edit", systemImage: "square.and.pencil") { if let node = store.selectedNode { store.edit(node) } }
                         .disabled(store.selectedNode == nil || store.busy || store.editor != nil || store.vaultSettingsHaveChanges).help("Edit Selection (⌘E)")

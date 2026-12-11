@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.32 - 2026-12-11
+
+- Make agent review easier to scan, defer requests during edits, and simplify the agent action and icon in the toolbar (#90).
+
 ## 2.3.31 - 2026-12-11
 
 - Keep the vault unlocked when reselected and use a single vault selector on the lock screen (#92).

@@ -42,11 +42,20 @@ enum NativeAgentAccess {
         let vault=store.vault!,entry=vault.nodes[0],field=entry.fields![0]
         try await store.refreshAgentAccess()
         let agent=try MachineAgent(executable:executable.deletingLastPathComponent().appendingPathComponent("keepy-cli"))
-        let params:[String:Any]=["approval_channel":"gui","vault_id":vault.id,"scope":["operation":"read","resources":[field.id]],"lifetime_seconds":300,"label":"Synthetic build agent (unverified)"]
+        let params:[String:Any]=["approval_channel":"gui","vault_id":vault.id,"scope":["operation":"read","resources":[field.id]],"lifetime_seconds":300,"label":"Synthetic build agent"]
+        store.edit(entry)
+        precondition(store.editor != nil)
         let pending=try await agent.send("access_request",params)["result"] as! [String:Any]
         let id=pending["request_id"] as! String
         try await store.refreshAgentAccess()
         precondition(store.agentRequests.contains {$0.id==id && $0.state=="pending"})
+        precondition(store.hasCurrentAgentAccess && !store.showingAgentAccess, "Pending request interrupted an editor")
+        store.editor = nil
+        try await store.refreshAgentAccess()
+        precondition(store.showingAgentAccess, "Pending request was lost while the editor was open")
+        store.showingAgentAccess = false
+        try await store.refreshAgentAccess()
+        precondition(!store.showingAgentAccess, "Dismissed request reopened the panel")
         store.lock();await store.refresh()
         try await snapshot("pending-unlock",store:store)
         try await snapshotView("masked-password",view:AnyView(AgentUnlockForm(password:.constant("synthetic-human-password"),busy:false,unlock:{}).padding(22).frame(width:620,height:180)))
@@ -57,6 +66,8 @@ enum NativeAgentAccess {
         store.error=nil
         let unlocked=await store.authenticate(password:"synthetic-human-password")
         precondition(unlocked)
+        let stillPending = try await agent.send("access_status", ["request_id": id])["result"] as! [String: Any]
+        precondition(stillPending["state"] as? String == "pending", "Unlocking the vault approved the request")
         try await snapshot("review-read-scope",store:store)
         await store.decideAgentAccess(id,approve:true)
         let approved=try await agent.send("access_status",["request_id":id])["result"] as! [String:Any]
@@ -75,7 +86,7 @@ enum NativeAgentAccess {
         precondition(denied["state"] as? String == "denied")
         store.agentRequests=store.agentRequests.filter {$0.id==deniedID}
         try await snapshot("denied",store:store)
-        let writeParams:[String:Any]=["approval_channel":"gui","vault_id":vault.id,"scope":["operation":"write","resources":[vault.id]],"lifetime_seconds":300,"label":"Synthetic writer (unverified)"]
+        let writeParams:[String:Any]=["approval_channel":"gui","vault_id":vault.id,"scope":["operation":"write","resources":[vault.id]],"lifetime_seconds":300,"label":"Synthetic writer"]
         let writePending=try await agent.send("access_request",writeParams)["result"] as! [String:Any]
         let writeID=writePending["request_id"] as! String
         try await store.refreshAgentAccess()

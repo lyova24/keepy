@@ -46,6 +46,7 @@ struct EditorRoute: Identifiable {
     @Published var editor: EditorRoute?
     @Published var showingAgentAccess = false
     @Published var agentRequests: [AgentRequest] = []
+    var presentedAgentRequests = Set<String>()
     @Published var showingKeys = false
     @Published var settingsSaving = false
     @Published var settingsHaveChanges = false
