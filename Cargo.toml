@@ -17,12 +17,12 @@ path = "src/bin/keepy-cli.rs"
 
 [dependencies]
 crossterm = "0.29"
-signal-hook = "0.3"
+signal-hook = "0.4"
 argon2 = { version = "0.5.3", features = ["std", "zeroize"] }
-base64 = "0.22.1"
-chacha20poly1305 = "0.10.1"
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
 directories = "6"
-rand = "0.8.5"
+rand = "0.10.5"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -30,7 +30,7 @@ serde_yaml_ng = "0.10"
 ssh-key = { version = "0.7.0", features = ["crypto", "encryption", "rand_core"] }
 ssh-agent-lib = { path = "vendor/ssh-agent-lib", version = "0.6.0" }
 signature = "3"
-sha2 = "0.10"
+sha2 = "0.11"
 subtle = "2"
 sha1 = { version = "0.11", default-features = false, features = ["oid"] }
 thiserror = "2.0"
@@ -60,6 +60,6 @@ clipboard-win = { version = "5", features = ["std"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 # The default Mio input backend can spin on EOF after an SSH PTY closes.
 crossterm = { version = "0.29", features = ["use-dev-tty"] }
-x11rb = "0.13"
+x11rb = "0.14"
 arboard = { version = "3.6", default-features = false }
 wl-clipboard-rs = "0.9"
